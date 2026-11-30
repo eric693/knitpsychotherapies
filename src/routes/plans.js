@@ -52,6 +52,9 @@ function normalizePlan(b, base = {}) {
     'register_url', 'signin_url']) d[s] = String(d[s] || '').trim();
   d.appt_type = String(d.appt_type || 'individual');
   d.default_mode = d.default_mode === 'online' ? 'online' : 'onsite';
+  // 合作單位：表單選「不對應」送來的是空字串，直接寫入會違反外鍵（partners.id），方案就存不了
+  const pid = Number(d.partner_id);
+  d.partner_id = Number.isInteger(pid) && pid > 0 && db.prepare('SELECT 1 FROM partners WHERE id = ?').get(pid) ? pid : null;
   return d;
 }
 
