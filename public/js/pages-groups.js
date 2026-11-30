@@ -112,7 +112,8 @@ App.page('group', {
           <td>第 ${s.session_no} 次</td><td>${s.date}</td><td>${s.start_time}-${s.end_time}</td>
           <td>${s.room_name ? UI.esc(s.room_name)
     : '<span style="color:var(--warn,#b8860b)">未指定</span>'}</td><td>${UI.esc(s.topic || '-')}</td>
-          <td>${s.status === 'done' ? s.present + ' 人' : '-'}</td>
+          <td>${s.status === 'done' ? s.present + ' 人' : '-'}${
+  (s.leaves || []).length ? `<br><span style="font-size:12px;color:var(--muted)">請假 ${s.leaves.length} 人</span>` : ''}</td>
           <td>${UI.tag(TW.gs_status[s.status] || s.status, s.status === 'done' ? 'ok' : 'warn')}</td>
           <td><button class="btn tiny ${s.status === 'done' ? 'secondary' : ''}" data-s="${s.id}">
             ${s.status === 'done' ? '檢視紀錄' : '點名／紀錄'}</button>
@@ -128,7 +129,8 @@ App.page('group', {
         onSubmit: async e => { await POST(`/groups/${id}/members`, UI.formData(e)); UI.toast('已加入'); App.go('group/' + id); }
       });
     };
-    // 新增與修改用同一組欄位：場次要改的就是時間與諮商室這幾項
+    // 新增與修改用同一組欄位：場次要改的就是時間、諮商室與這次誰請假
+    const activeMembers = (g.members || []).filter(m => m.status === 'active');
     const sessionForm = (d = {}) => `<div class="form-grid">
         ${UI.input('date', '日期', { type: 'date', value: d.date || UI.today() })}
         ${UI.input('start_time', '開始', { type: 'time', value: d.start_time || '19:00' })}
@@ -137,11 +139,25 @@ App.page('group', {
         ${UI.inputList('topic', '主題', App.meta.group_topics || [], { value: d.topic || '', full: true })}
         <div class="form-row full" style="font-size:12.5px;color:var(--muted)">
           選了諮商室，預約排程的週檢視就會標出這個團體用哪一間，櫃檯排一對一時才知道那個時段這間已經被占走。
-          同時段撞到其他預約或團體會直接擋下。</div></div>`;
+          同時段撞到其他預約或團體會直接擋下。</div>
+        <div class="form-row full"><label>這一次請假的成員（不會收到通知）</label>
+          <div class="leave-box">${activeMembers.map(m => `<label class="check-item" style="cursor:pointer">
+            <input type="checkbox" class="lv" data-c="${m.client_id}"${(d.leaves || []).includes(m.client_id) ? ' checked' : ''}>
+            <span class="ci-text">${UI.esc(m.client_name)}（${UI.esc(m.client_code)}）</span></label>`).join('')
+    || '<div class="empty">此團體尚無成員</div>'}</div>
+          <div style="font-size:12.5px;color:var(--muted);margin-top:4px">
+            勾起來的人這一場不會收到「課程排定」與提醒，點名時也預設為未出席（不會誤開收費單）。
+            只影響這一場，下一場照常通知。</div></div>
+      </div>`;
+    // 勾選狀態不是一般表單欄位，UI.formData 收不到，送出前自己撈一次
+    const leaveIds = box => [...box.querySelectorAll('.lv')].filter(c => c.checked).map(c => Number(c.dataset.c));
     el.querySelector('#adds').onclick = () => UI.modal({
       title: '新增場次',
       body: sessionForm(),
-      onSubmit: async e => { await POST(`/groups/${id}/sessions`, UI.formData(e)); UI.toast('已新增'); App.go('group/' + id); }
+      onSubmit: async e => {
+        await POST(`/groups/${id}/sessions`, { ...UI.formData(e), leave_client_ids: leaveIds(e) });
+        UI.toast('已新增'); App.go('group/' + id);
+      }
     });
     el.querySelectorAll('[data-es]').forEach(b => {
       b.onclick = () => {
@@ -150,7 +166,7 @@ App.page('group', {
           title: `修改第 ${s.session_no} 次場次`,
           body: sessionForm(s),
           onSubmit: async e => {
-            await PUT(`/group-sessions/${s.id}`, UI.formData(e));
+            await PUT(`/group-sessions/${s.id}`, { ...UI.formData(e), leave_client_ids: leaveIds(e) });
             UI.toast('已修改'); App.go('group/' + id);
           }
         });
@@ -188,7 +204,13 @@ App.page('group', {
             <div class="form-row full" style="margin-top:10px"><label>出席點名</label>
               <div>${s.attendance.map(a => `<label class="check-item" style="cursor:pointer">
                 <input type="checkbox" class="att" data-c="${a.client_id}"${a.attended ? ' checked' : ''}${done ? ' disabled' : ''}>
-                <span class="ci-text">${UI.esc(a.client_name)}（${a.client_code}）</span></label>`).join('') || '<div class="empty">此團體尚無成員</div>'}</div></div>
+                <span class="ci-text">${UI.esc(a.client_name)}（${a.client_code}）${
+  a.on_leave ? '<span class="state-tag">請假</span>' : ''}</span></label>`).join('')
+    || '<div class="empty">此團體尚無成員</div>'}</div></div>
+            ${done ? '' : `<div class="form-row full"><label>這一次請假（不送通知、預設未出席）</label>
+              <div class="leave-box">${s.attendance.map(a => `<label class="check-item" style="cursor:pointer">
+                <input type="checkbox" class="lv2" data-c="${a.client_id}"${a.on_leave ? ' checked' : ''}>
+                <span class="ci-text">${UI.esc(a.client_name)}</span></label>`).join('')}</div></div>`}
             ${s.can_view_note
     ? (done
       ? `<div class="form-row full"><label>團體歷程紀錄</label>
@@ -199,8 +221,9 @@ App.page('group', {
               完成後將依團體收費為出席者產生收費單（合作單位付費之個案不另開單）。</div>` : ''}`,
           onSubmit: async el2 => {
             const attendance = [...el2.querySelectorAll('.att')].map(c => ({ client_id: Number(c.dataset.c), attended: c.checked }));
+            const leave_client_ids = [...el2.querySelectorAll('.lv2')].filter(c => c.checked).map(c => Number(c.dataset.c));
             const d = UI.formData(el2);
-            await POST(`/group-sessions/${s.id}/complete`, { ...d, attendance });
+            await POST(`/group-sessions/${s.id}/complete`, { ...d, attendance, leave_client_ids });
             UI.toast('已完成');
             App.go('group/' + id);
           }

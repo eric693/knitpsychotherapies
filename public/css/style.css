@@ -384,6 +384,10 @@ table.list tr:hover td { background: #f8fbfb; }
 /* 晤談歷程裡「已從排程刪除」的場次：留著可讀，但壓淡以免和現存的約混為一談 */
 .list tr.gone td { background: #fafbfc; }
 
+/* 團體場次的請假勾選清單：成員多時不要把對話框撐到看不到按鈕 */
+.leave-box { max-height: 180px; overflow-y: auto; border: 1px solid var(--border);
+  border-radius: 8px; padding: 6px 8px; background: #fcfdfd; }
+
 /* 帳號頁挑排程卡片顏色用的色票 */
 .swatches { display: flex; flex-wrap: wrap; gap: 6px; }
 .swatches .swatch {

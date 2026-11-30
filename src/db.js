@@ -275,6 +275,17 @@ ensureColumns('intakes', {
 ensureColumns('group_sessions', {
   reminded_at: "TEXT NOT NULL DEFAULT ''"
 });
+// 單場請假：成員這一次不來。原本只要排一個新場次，全團在籍成員一律收到通知，
+// 早就說好這次不來的人也會被通知一次，櫃檯還得個別去解釋。
+// 記在「場次 × 成員」這一層，而不是把人退出團體 —— 他下一場還是要來的。
+// 請假者不送排定通知與提醒，點名時也預設為未出席（不會誤開收費單）。
+db.exec(`CREATE TABLE IF NOT EXISTS group_session_leaves (
+  session_id INTEGER NOT NULL REFERENCES group_sessions(id) ON DELETE CASCADE,
+  client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  reason TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  PRIMARY KEY (session_id, client_id)
+);`);
 // 團體的帶領費：報酬只算得到個人晤談，團體帶了一整期卻一毛都不進報酬單。
 // 帶領者與協同帶領者常常拆法不同（協同多半領一半），所以兩個金額分開存，
 // 不套方案費率 —— 方案費率是「一位個案一次晤談」的拆法，套到團體會算錯。

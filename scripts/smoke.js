@@ -3810,6 +3810,74 @@ function startServer() {
     await admin.fails('POST', '/api/report-snapshots', { month: '亂填' }, '請指定月份');
   });
 
+  section('團體單場請假與個人晤談歷程');
+  await test('這一場請假的成員不送通知，點名預設未出席，也不會開收費單', async () => {
+    await admin.ok('PUT', '/api/line/settings',
+      { line_channel_token: 'smoke-token', line_channel_secret: 'smoke-secret' });
+    const g = await admin.ok('POST', '/api/groups',
+      { name: '請假測試團體', counselor_id: 2, capacity: 6, sessions_total: 2,
+        fee_per_session: 800, status: 'running' });
+    // 兩位成員，都走正式流程綁定 LINE，才看得出「有送／沒送」
+    const mk = async (name, phone, lineId) => {
+      const c = await admin.ok('POST', '/api/clients', { name, phone });
+      await admin.ok('POST', `/api/groups/${g.id}/members`, { client_id: c.id });
+      const code = await admin.ok('POST', '/api/line/bind-code', { client_id: c.id });
+      const body = JSON.stringify({ events: [{ type: 'message', replyToken: 'rg' + c.id,
+        source: { userId: lineId }, message: { type: 'text', text: code.code } }] });
+      const sig = require('crypto').createHmac('sha256', 'smoke-secret').update(body).digest('base64');
+      await fetch(BASE + '/api/line/webhook', { method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-line-signature': sig }, body });
+      return c;
+    };
+    const a = await mk('請假測試甲', '0955777111', 'Ugroup-a');
+    const b = await mk('請假測試乙', '0955777222', 'Ugroup-b');
+    equal((await admin.ok('GET', `/api/clients/${a.id}`)).line_user_id, 'Ugroup-a', '甲應已綁定 LINE');
+    equal((await admin.ok('GET', `/api/clients/${b.id}`)).line_user_id, 'Ugroup-b', '乙應已綁定 LINE');
+
+    const pushes = async () => (await admin.ok('GET', '/api/line/status')).recent
+      .filter(n => n.kind === 'group_scheduled');
+    const before = (await pushes()).length;
+    const day = addDays(ymd(new Date()), 9);
+    const sess = await admin.ok('POST', `/api/groups/${g.id}/sessions`,
+      { date: day, start_time: '19:00', end_time: '21:00', leave_client_ids: [b.id] });
+    const after = await pushes();
+    equal(after.length - before, 1, '兩位成員、一位請假，應該只送出一封');
+    assert(after.some(n => n.client_id === a.id), '沒請假的甲要收到通知');
+    assert(!after.some(n => n.client_id === b.id), '請假的乙不該收到通知');
+
+    // 點名視窗要預設帶「未出席」，櫃檯不必自己記得取消勾選
+    const detail = await admin.ok('GET', `/api/group-sessions/${sess.id}`);
+    const rowB = detail.attendance.find(x => x.client_id === b.id);
+    equal(rowB.on_leave, 1, '乙應標為請假');
+    equal(rowB.attended, 0, '請假者點名預設未出席');
+    equal(detail.attendance.find(x => x.client_id === a.id).attended, 1, '沒請假的預設出席');
+
+    // 照預設送出點名：請假者不應被開收費單
+    await admin.ok('POST', `/api/group-sessions/${sess.id}/complete`, {
+      attendance: detail.attendance.map(x => ({ client_id: x.client_id, attended: !!x.attended })),
+      leave_client_ids: [b.id]
+    });
+    const invB = (await admin.ok('GET', `/api/clients/${b.id}`)).invoices || [];
+    assert(!invB.some(i => i.group_session_id === sess.id), '請假者不應產生團體收費單');
+  });
+  await test('團體上課日期出現在個人的晤談歷程', async () => {
+    const list = await admin.ok('GET', '/api/clients');
+    const target = list.find(x => x.name === '請假測試甲');
+    const c = await admin.ok('GET', `/api/clients/${target.id}`);
+    assert(Array.isArray(c.group_sessions), '個案詳情要帶出 group_sessions');
+    const row = c.group_sessions.find(x => x.group_name === '請假測試團體');
+    assert(row, '參加的團體場次要出現在歷程資料裡');
+    assert(row.date && row.start_time, '要帶出上課日期與時間');
+    equal(row.session_no, 1, '要標明是第幾次');
+    // 請假的那位也看得到，但標成請假
+    const other = list.find(x => x.name === '請假測試乙');
+    const c2 = await admin.ok('GET', `/api/clients/${other.id}`);
+    const row2 = (c2.group_sessions || []).find(x => x.group_name === '請假測試團體');
+    assert(row2 && row2.on_leave === 1, '請假的那位也要看得到，並標示為請假');
+    await admin.ok('PUT', '/api/line/settings',
+      { line_channel_token: '', line_channel_secret: '' });
+  });
+
   section('預約推給心理師的時機（由櫃檯派案／完全不推）');
   await test('三種推播時機：當下就推／只在成立時推／兩種都不推', async () => {
     await admin.ok('PUT', '/api/line/settings',

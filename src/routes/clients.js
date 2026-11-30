@@ -185,6 +185,23 @@ router.get('/clients/:id', requireStaff('clients'), (req, res) => {
       LEFT JOIN users u ON u.id = a.counselor_id
       LEFT JOIN service_plans sp ON sp.id = a.plan_id
       WHERE a.client_id = ? ORDER BY a.date DESC, a.start_time DESC LIMIT 30`).all(c.id),
+    // 團體場次也是這位個案實際來過的時間，只是不放在 appointments（那是一對一模型），
+    // 所以晤談歷程原本整個看不到 —— 翻病歷時會以為這段期間都沒服務。
+    // 一併帶出來，標明是哪個團體的第幾次、出席與否、是否請假。
+    group_sessions: db.prepare(`SELECT s.id, s.date, s.start_time, s.end_time, s.session_no, s.status,
+        g.name AS group_name, u.name AS counselor_name, r.name AS room_name,
+        a.attended AS attended,
+        CASE WHEN l.client_id IS NULL THEN 0 ELSE 1 END AS on_leave,
+        COALESCE(l.reason,'') AS leave_reason
+      FROM group_members m
+      JOIN group_sessions s ON s.group_id = m.group_id
+      JOIN groups g ON g.id = m.group_id
+      LEFT JOIN users u ON u.id = g.counselor_id
+      LEFT JOIN rooms r ON r.id = s.room_id
+      LEFT JOIN group_attendance a ON a.session_id = s.id AND a.client_id = m.client_id
+      LEFT JOIN group_session_leaves l ON l.session_id = s.id AND l.client_id = m.client_id
+      WHERE m.client_id = ? AND m.status = 'active' AND s.status != 'cancelled'
+      ORDER BY s.date DESC, s.start_time DESC LIMIT 60`).all(c.id),
     // 取消不另外收費，所以櫃檯的做法是「取消 → 之後把那筆從排程上刪掉」。
     // 刪掉之後歷程就整筆消失，看起來像從來沒約過這一次 —— 可是歷程正是他們要留的東西。
     // 預約刪除前都會寫一筆 appointment_events，從那裡把被刪掉的場次補回歷程。

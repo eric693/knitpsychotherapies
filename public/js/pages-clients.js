@@ -805,6 +805,17 @@ App.page('client', {
             <td>${UI.esc(TW.appt_type[a.type] || a.type)}</td><td>${UI.esc(a.counselor_name || '')}</td>
             <td>${stateTag('appt_status', a.status)}</td><td>${UI.fmtMoney(a.fee)}</td>
             <td style="font-size:12.5px">${change(a)}</td></tr>` })),
+          // 團體場次：也是這位個案實際來的時間，和一對一的約排在同一條時間軸上看才完整
+          ...(c.group_sessions || []).map(s => ({ sort: `${s.date} ${s.start_time}`, html: `<tr>
+            <td>${s.date}</td><td>${(s.start_time || '').slice(0, 5)}</td>
+            <td>團體<div style="font-size:12px;color:var(--muted)">${UI.esc(s.group_name)}　第 ${s.session_no} 次</div></td>
+            <td>${UI.esc(s.counselor_name || '')}</td>
+            <td>${s.on_leave ? UI.tag('請假', 'warn')
+    : s.status === 'done' ? (s.attended === 0 ? UI.tag('未出席') : UI.tag('已出席', 'ok'))
+      : UI.tag('待進行', 'warn')}</td>
+            <td style="color:var(--muted)">—</td>
+            <td style="font-size:12.5px;color:var(--muted)">
+              ${s.room_name ? UI.esc(s.room_name) : ''}${s.leave_reason ? '<br>' + UI.esc(s.leave_reason) : ''}</td></tr>` })),
           ...(c.deleted_appointments || []).map(e => ({ sort: `${e.date} ${e.start_time}`, html: `<tr class="gone">
             <td>${e.date}</td><td>${e.start_time}</td>
             <td style="color:var(--muted)">—</td><td>${UI.esc(e.counselor_name || '')}</td>
@@ -816,6 +827,9 @@ App.page('client', {
         body.innerHTML = `<div class="card">
           ${UI.table(['日期', '時間', '類型', '心理師', '狀態', '費用', '異動／備註'],
     rows.map(r => r.html), '尚無晤談紀錄')}
+          ${(c.group_sessions || []).length ? `<div style="font-size:12.5px;color:var(--muted);margin-top:8px">
+            「團體」是這位個案參加的團體場次，和一對一的晤談排在同一條時間軸上。
+            費用在團體那邊依出席計算，所以這裡不列金額。</div>` : ''}
           ${(c.deleted_appointments || []).length ? `<div style="font-size:12.5px;color:var(--muted);margin-top:8px">
             「已從排程刪除」的是曾經約過、後來整筆從排程移除的場次。
             排程上已經看不到，但歷程保留，才知道這位個案實際來往過幾次。</div>` : ''}</div>`;

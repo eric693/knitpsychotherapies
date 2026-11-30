@@ -13,9 +13,12 @@ async function pushGroupSession(sessionId, kind) {
     FROM group_sessions gs JOIN groups g ON g.id = gs.group_id
     LEFT JOIN users u ON u.id = g.counselor_id WHERE gs.id = ?`).get(Number(sessionId) || 0);
   if (!s) return { sent: 0, pending: 0 };
+  // 這一場請假的人不通知 —— 已經說好不來了，還收到「課程排定」只會讓人困惑
   const members = db.prepare(`SELECT c.id, c.name, c.line_user_id FROM group_members m
     JOIN clients c ON c.id = m.client_id
-    WHERE m.group_id = ? AND m.status = 'active' AND c.active = 1`).all(s.group_id);
+    WHERE m.group_id = ? AND m.status = 'active' AND c.active = 1
+      AND NOT EXISTS (SELECT 1 FROM group_session_leaves l
+        WHERE l.session_id = ? AND l.client_id = c.id)`).all(s.group_id, s.id);
   let sent = 0, pending = 0;
   for (const m of members) {
     if (!m.line_user_id) { pending++; continue; }
@@ -29,6 +32,20 @@ async function pushGroupSession(sessionId, kind) {
     } catch (e) { pending++; console.error('團體場次通知失敗：', e.message); }
   }
   return { sent, pending, members: members.length };
+}
+
+// 這一場誰請假：整份名單覆蓋式寫入（沒列到的就是沒請假），
+// 前端送的是勾選狀態，逐筆增刪反而容易和畫面對不起來。
+function setLeaves(sessionId, clientIds, reason = '') {
+  if (!Array.isArray(clientIds)) return;           // 沒帶這個欄位＝不更動請假名單
+  const ids = [...new Set(clientIds.map(Number).filter(Boolean))];
+  db.transaction(() => {
+    db.prepare('DELETE FROM group_session_leaves WHERE session_id = ?').run(sessionId);
+    for (const id of ids) {
+      db.prepare('INSERT INTO group_session_leaves (session_id, client_id, reason) VALUES (?,?,?)')
+        .run(sessionId, id, String(reason || '').slice(0, 100));
+    }
+  })();
 }
 
 // 團體諮商：團體本身 + 成員名單 + 每次聚會（含出席與歷程紀錄）。
@@ -63,6 +80,10 @@ router.get('/groups/:id', requireStaff('groups'), (req, res) => {
     WHERE s.group_id = ? ORDER BY s.session_no, s.date`).all(g.id);
   // 團體歷程紀錄比照晤談紀錄保密，非帶領者不回傳內容
   if (!canNote) for (const s of sessions) s.process_note = '';
+  // 每一場誰請假：修改場次時要帶回勾選狀態，場次清單也要看得出來
+  const leaveRows = db.prepare(`SELECT l.session_id, l.client_id FROM group_session_leaves l
+    JOIN group_sessions s ON s.id = l.session_id WHERE s.group_id = ?`).all(g.id);
+  for (const s of sessions) s.leaves = leaveRows.filter(l => l.session_id === s.id).map(l => l.client_id);
   res.json({
     ...g,
     can_view_note: canNote,
@@ -162,6 +183,9 @@ router.post('/groups/:id/sessions', requireStaff('groups'), async (req, res) => 
     VALUES (?,?,?,?,?,?,?)`).run(g.id, Number(b.session_no) || last + 1, b.date, b.start_time, b.end_time,
     Number(b.room_id) || null, b.topic || '');
   if (g.status === 'open') db.prepare("UPDATE groups SET status = 'running' WHERE id = ?").run(g.id);
+  // 排場次時就先登記這次誰請假，通知才不會送給早就說好不來的人。
+  // 必須在推播之前寫入 —— 推播是接在下一行跑的。
+  setLeaves(info.lastInsertRowid, b.leave_client_ids, b.leave_reason);
   audit('staff', req.user.id, req.user.name, '新增團體場次', g.name, { date: b.date, time: b.start_time });
   // 排定當下就通知成員（與一對一預約成立同樣的時機）
   const notify = await pushGroupSession(info.lastInsertRowid, 'scheduled').catch(() => null);
@@ -192,6 +216,7 @@ router.put('/group-sessions/:id', requireStaff('groups'), (req, res) => {
   }
   db.prepare(`UPDATE group_sessions SET date = ?, start_time = ?, end_time = ?, room_id = ?, topic = ?
     WHERE id = ?`).run(date, start, end, roomId, b.topic === undefined ? s.topic : String(b.topic || ''), s.id);
+  setLeaves(s.id, b.leave_client_ids, b.leave_reason);
   const g = db.prepare('SELECT name FROM groups WHERE id = ?').get(s.group_id);
   audit('staff', req.user.id, req.user.name, '修改團體場次', g ? g.name : String(s.group_id),
     { from: `${s.date} ${s.start_time}`, to: `${date} ${start}` });
@@ -208,6 +233,7 @@ router.post('/group-sessions/:id/complete', requireStaff('groups'), (req, res) =
   if (!canNote) return res.status(403).json({ error: '僅團體帶領者、督導與管理者可撰寫歷程紀錄' });
   const b = req.body || {};
   const attendance = Array.isArray(b.attendance) ? b.attendance : [];
+  setLeaves(s.id, b.leave_client_ids, b.leave_reason);
   const tx = db.transaction(() => {
     db.prepare("UPDATE group_sessions SET topic = ?, process_note = ?, status = 'done' WHERE id = ?")
       .run(b.topic || s.topic, b.process_note || s.process_note, s.id);
@@ -248,11 +274,16 @@ router.get('/group-sessions/:id', requireStaff('groups'), (req, res) => {
   if (!canNote) s.process_note = '';
   res.json({
     ...s, can_view_note: canNote,
+    // 請假的人預設帶「未出席」，點名時不必再手動取消勾選，也就不會誤開收費單
     attendance: db.prepare(`SELECT m.client_id, c.name AS client_name, c.code AS client_code,
-        COALESCE(a.attended, 1) AS attended, COALESCE(a.note,'') AS note
+        COALESCE(a.attended, CASE WHEN l.client_id IS NULL THEN 1 ELSE 0 END) AS attended,
+        COALESCE(a.note,'') AS note,
+        CASE WHEN l.client_id IS NULL THEN 0 ELSE 1 END AS on_leave,
+        COALESCE(l.reason,'') AS leave_reason
       FROM group_members m JOIN clients c ON c.id = m.client_id
       LEFT JOIN group_attendance a ON a.session_id = ? AND a.client_id = m.client_id
-      WHERE m.group_id = ? AND m.status = 'active' ORDER BY m.id`).all(s.id, s.group_id)
+      LEFT JOIN group_session_leaves l ON l.session_id = ? AND l.client_id = m.client_id
+      WHERE m.group_id = ? AND m.status = 'active' ORDER BY m.id`).all(s.id, s.id, s.group_id)
   });
 });
 
