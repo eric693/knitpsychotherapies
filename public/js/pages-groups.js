@@ -192,42 +192,65 @@ App.page('group', {
     el.querySelectorAll('[data-s]').forEach(b => {
       b.onclick = async () => {
         const s = await GET(`/group-sessions/${b.dataset.s}`);
-        const done = s.status === 'done';
-        UI.modal({
-          title: `第 ${s.session_no} 次　${s.date}`,
-          wide: true,
-          hideFooter: done,
-          submitText: '完成場次並存檔',
-          body: `<div class="form-grid">
-              ${UI.inputList('topic', '主題', App.meta.group_topics || [], { value: s.topic, full: true })}
+        // 已完成的場次預設唯讀，但助理按錯、或當天其實有人沒來，一定要改得回來。
+        // 按「修改點名」才解鎖，避免只是進來看紀錄時誤觸勾選框。
+        const open = (edit = false) => {
+          const locked = s.status === 'done' && !edit;
+          UI.modal({
+            title: `第 ${s.session_no} 次　${s.date}${s.status === 'done' ? '（已完成）' : ''}`,
+            wide: true,
+            hideFooter: locked,
+            submitText: s.status === 'done' ? '存檔並更新收費' : '完成場次並存檔',
+            body: `<div class="form-grid">
+              ${locked
+    ? `<div class="form-row full"><label>主題</label><div>${UI.esc(s.topic || '—')}</div></div>`
+    : UI.inputList('topic', '主題', App.meta.group_topics || [], { value: s.topic, full: true })}
             </div>
             <div class="form-row full" style="margin-top:10px"><label>出席點名</label>
-              <div>${s.attendance.map(a => `<label class="check-item" style="cursor:pointer">
-                <input type="checkbox" class="att" data-c="${a.client_id}"${a.attended ? ' checked' : ''}${done ? ' disabled' : ''}>
+              <div>${s.attendance.map(a => `<label class="check-item"${locked ? '' : ' style="cursor:pointer"'}>
+                <input type="checkbox" class="att" data-c="${a.client_id}"${a.attended ? ' checked' : ''}${locked ? ' disabled' : ''}>
                 <span class="ci-text">${UI.esc(a.client_name)}（${a.client_code}）${
   a.on_leave ? '<span class="state-tag">請假</span>' : ''}</span></label>`).join('')
     || '<div class="empty">此團體尚無成員</div>'}</div></div>
-            ${done ? '' : `<div class="form-row full"><label>這一次請假（不送通知、預設未出席）</label>
+            ${locked ? '' : `<div class="form-row full"><label>這一次請假（不送通知、預設未出席）</label>
               <div class="leave-box">${s.attendance.map(a => `<label class="check-item" style="cursor:pointer">
                 <input type="checkbox" class="lv2" data-c="${a.client_id}"${a.on_leave ? ' checked' : ''}>
                 <span class="ci-text">${UI.esc(a.client_name)}</span></label>`).join('')}</div></div>`}
             ${s.can_view_note
-    ? (done
+    ? (locked
       ? `<div class="form-row full"><label>團體歷程紀錄</label>
                   <div style="white-space:pre-wrap;font-size:14px;padding:10px;background:#f7f9fa;border-radius:8px">${UI.esc(s.process_note || '—')}</div></div>`
       : UI.textarea('process_note', '團體歷程紀錄（成員互動、主題進展、需追蹤事項）', { value: s.process_note, rows: 6 }))
     : '<div style="font-size:13px;color:var(--muted);margin-top:10px">您無此團體的歷程紀錄存取權。</div>'}
-            ${!done ? `<div style="font-size:12.5px;color:var(--muted);margin-top:10px">
-              完成後將依團體收費為出席者產生收費單（合作單位付費之個案不另開單）。</div>` : ''}`,
-          onSubmit: async el2 => {
-            const attendance = [...el2.querySelectorAll('.att')].map(c => ({ client_id: Number(c.dataset.c), attended: c.checked }));
-            const leave_client_ids = [...el2.querySelectorAll('.lv2')].filter(c => c.checked).map(c => Number(c.dataset.c));
-            const d = UI.formData(el2);
-            await POST(`/group-sessions/${s.id}/complete`, { ...d, attendance, leave_client_ids });
-            UI.toast('已完成');
-            App.go('group/' + id);
-          }
-        });
+            ${locked
+    ? `<div class="toolbar" style="margin-top:12px">
+                <button class="btn small secondary" id="reopen" type="button">修改點名</button>
+                <span style="font-size:12.5px;color:var(--muted);margin-left:8px">
+                  點錯了、或當天有人沒來都可以改。改成未出席會一併取消那筆還沒收款的收費單。</span></div>`
+    : `<div style="font-size:12.5px;color:var(--muted);margin-top:10px">${s.status === 'done'
+      ? '存檔後會重新對帳：新勾的人補開收費單，取消勾選的人若收費單尚未收款就一併取消。已經收過錢的不會自動退，系統會提醒你去辦退費。'
+      : '完成後將依團體收費為出席者產生收費單（合作單位付費之個案不另開單）。'}</div>`}`,
+            onOpen: (el2, close) => {
+              const r = el2.querySelector('#reopen');
+              if (r) r.onclick = () => { close(); open(true); };
+            },
+            onSubmit: async el2 => {
+              const attendance = [...el2.querySelectorAll('.att')].map(c => ({ client_id: Number(c.dataset.c), attended: c.checked }));
+              const leave_client_ids = [...el2.querySelectorAll('.lv2')].filter(c => c.checked).map(c => Number(c.dataset.c));
+              const out = await POST(`/group-sessions/${s.id}/complete`,
+                { ...UI.formData(el2), attendance, leave_client_ids });
+              // 已收款的收費單系統不會自己退，一定要讓櫃檯看到名單，否則帳面上有人付了沒來的課
+              if ((out.paid_kept || []).length) {
+                await UI.confirm('這幾位已經收過款，收費單沒有自動取消，請到收費管理辦理退費：\n'
+                  + out.paid_kept.map(x => `${x.client_name}（${x.client_code}）${UI.fmtMoney(x.amount)}`).join('\n'));
+              } else {
+                UI.toast(out.reopened ? '已更新點名與收費' : '已完成');
+              }
+              App.go('group/' + id);
+            }
+          });
+        };
+        open();
       };
     });
   }

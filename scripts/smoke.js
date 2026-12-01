@@ -3878,6 +3878,55 @@ function startServer() {
       { line_channel_token: '', line_channel_secret: '' });
   });
 
+  await test('點名送出後還改得回來：收費跟著重算，已收款的會提醒退費', async () => {
+    const g = await admin.ok('POST', '/api/groups',
+      { name: '改點名測試團體', counselor_id: 2, capacity: 6, sessions_total: 3,
+        fee_per_session: 900, status: 'running' });
+    const mkc = async (name, phone) => {
+      const c = await admin.ok('POST', '/api/clients', { name, phone });
+      await admin.ok('POST', `/api/groups/${g.id}/members`, { client_id: c.id });
+      return c;
+    };
+    const x = await mkc('改點名甲', '0956111001');
+    const y = await mkc('改點名乙', '0956111002');
+    const day = addDays(ymd(new Date()), 11);
+    const sess = await admin.ok('POST', `/api/groups/${g.id}/sessions`,
+      { date: day, start_time: '19:00', end_time: '21:00' });
+
+    // 助理按完成，兩位都勾了出席
+    await admin.ok('POST', `/api/group-sessions/${sess.id}/complete`,
+      { attendance: [{ client_id: x.id, attended: true }, { client_id: y.id, attended: true }] });
+    const invOf = async id => (await admin.ok('GET', `/api/clients/${id}`)).invoices
+      .filter(i => i.group_session_id === sess.id && i.status !== 'void');
+    equal((await invOf(x.id)).length, 1, '甲應有一張團體收費單');
+    equal((await invOf(y.id)).length, 1, '乙應有一張團體收費單');
+    equal((await admin.ok('GET', `/api/group-sessions/${sess.id}`)).status, 'done', '場次應為已完成');
+
+    // 發現乙其實沒來 —— 已完成的場次仍要改得動
+    const again = await admin.ok('POST', `/api/group-sessions/${sess.id}/complete`,
+      { attendance: [{ client_id: x.id, attended: true }, { client_id: y.id, attended: false }] });
+    assert(again.reopened, '重送點名應標示為「修改」而非首次完成');
+    equal((await invOf(y.id)).length, 0, '改成未出席後，未收款的收費單要一併取消');
+    equal((await invOf(x.id)).length, 1, '沒動到的甲仍只有一張，不應重複開單');
+    equal(again.paid_kept.length, 0, '沒有已收款的單，不需提醒退費');
+    const att = (await admin.ok('GET', `/api/group-sessions/${sess.id}`)).attendance;
+    equal(att.find(a => a.client_id === y.id).attended, 0, '乙應記為未出席');
+
+    // 改回出席要補開單
+    await admin.ok('POST', `/api/group-sessions/${sess.id}/complete`,
+      { attendance: [{ client_id: x.id, attended: true }, { client_id: y.id, attended: true }] });
+    equal((await invOf(y.id)).length, 1, '改回出席要補開收費單');
+
+    // 已收款的那張不會自動消失，要回報給櫃檯去退費
+    const inv = (await invOf(y.id))[0];
+    await admin.ok('POST', `/api/invoices/${inv.id}/pay`, { method: '現金' });
+    const paid = await admin.ok('POST', `/api/group-sessions/${sess.id}/complete`,
+      { attendance: [{ client_id: x.id, attended: true }, { client_id: y.id, attended: false }] });
+    equal(paid.paid_kept.length, 1, '已收款的收費單要列出來提醒退費');
+    equal(paid.paid_kept[0].client_name, '改點名乙', '要指名是誰');
+    equal((await invOf(y.id)).length, 1, '已收款的單不該被系統自己刪掉');
+  });
+
   section('預約推給心理師的時機（由櫃檯派案／完全不推）');
   await test('三種推播時機：當下就推／只在成立時推／兩種都不推', async () => {
     await admin.ok('PUT', '/api/line/settings',

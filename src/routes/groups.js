@@ -234,6 +234,10 @@ router.post('/group-sessions/:id/complete', requireStaff('groups'), (req, res) =
   const b = req.body || {};
   const attendance = Array.isArray(b.attendance) ? b.attendance : [];
   setLeaves(s.id, b.leave_client_ids, b.leave_reason);
+  const wasDone = s.status === 'done';
+  // 改判為缺席、但那筆收費單已經收過錢：系統不會自己把錢退掉，
+  // 必須回報給櫃檯去走退費，否則帳面上這個人付了一堂沒來的課，沒有人會發現。
+  const paidKept = [];
   const tx = db.transaction(() => {
     db.prepare("UPDATE group_sessions SET topic = ?, process_note = ?, status = 'done' WHERE id = ?")
       .run(b.topic || s.topic, b.process_note || s.process_note, s.id);
@@ -255,14 +259,19 @@ router.post('/group-sessions/:id/complete', requireStaff('groups'), (req, res) =
         }
       } else if (!a.attended && existing && existing.status === 'unpaid') {
         db.prepare('DELETE FROM invoices WHERE id = ?').run(existing.id);
+      } else if (!a.attended && existing) {
+        const c = db.prepare('SELECT name, code FROM clients WHERE id = ?').get(Number(a.client_id));
+        paidKept.push({ client_name: c ? c.name : '', client_code: c ? c.code : '',
+          invoice_id: existing.id, amount: existing.amount, status: existing.status });
       }
     }
     const done = db.prepare("SELECT COUNT(*) n FROM group_sessions WHERE group_id = ? AND status = 'done'").get(g.id).n;
     if (g.sessions_total && done >= g.sessions_total) db.prepare("UPDATE groups SET status = 'done' WHERE id = ?").run(g.id);
   });
   tx();
-  audit('staff', req.user.id, req.user.name, '完成團體場次', g.name, { session_no: s.session_no });
-  res.json({ ok: true });
+  audit('staff', req.user.id, req.user.name, wasDone ? '修改團體點名' : '完成團體場次', g.name,
+    { session_no: s.session_no, present: attendance.filter(a => a.attended).length });
+  res.json({ ok: true, reopened: wasDone, paid_kept: paidKept });
 });
 
 router.get('/group-sessions/:id', requireStaff('groups'), (req, res) => {
