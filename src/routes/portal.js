@@ -47,7 +47,9 @@ function portalPlanPublic(p) {
     fee_options: plans.parseOptions(p.fee_options),
     // client_pay 才是個案自己要付的錢（補助方案已扣掉給付）
     client_pay: Math.max(0, p.fee - p.subsidy_amount),
-    subsidy_amount: p.subsidy_amount, venue_fee: p.venue_fee || 0
+    // 不送補助金額：畫面沒有用到，但留在回應裡個案打開開發者工具就看得到，
+    // 那是所方與補助單位之間的帳。要判斷「這個方案有補助」用 has_subsidy。
+    has_subsidy: p.subsidy_amount > 0, venue_fee: p.venue_fee || 0
   };
 }
 // 方案開了「限定心理師」時，只有名單內且開放預約的心理師能接；沒開就是全所都能接。

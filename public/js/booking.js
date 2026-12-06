@@ -149,7 +149,9 @@ const BK = {
 
     document.getElementById('plan-hint').innerHTML = [
       p.intro ? UI.esc(p.intro) : '',
-      p.subsidy_amount ? `此方案由補助支付 NT$${p.subsidy_amount}，<strong>您只需支付 NT$${p.client_pay}`
+      // 只寫個案自己要付多少。補助單位給付多少是所方與補助單位之間的帳，
+      // 寫在表單上只會引出「所以你們一次收 1800」這種誤會。
+      p.has_subsidy ? `此方案有補助，<strong>您只需支付 NT$${p.client_pay}`
         + `${p.venue_fee ? '（場地費）' : ''}</strong>。` : '',
       p.quota_per_year ? `每人每年以 ${p.quota_per_year} 次為限。` : '',
       p.age_min || p.age_max ? `適用年齡：${p.age_min || 0}-${p.age_max || '不限'} 歲。` : '',

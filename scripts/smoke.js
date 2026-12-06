@@ -3840,6 +3840,41 @@ function startServer() {
       `卡片不應出現補助金額 ${sub.subsidy_amount}：` + card.slice(0, 300));
     await admin.ok('PUT', '/api/line/settings', { line_channel_token: '', line_channel_secret: '' });
   });
+  await test('線上預約表單與個案專區都不把補助金額送到個案手上', async () => {
+    const plans = await admin.ok('GET', '/api/service-plans');
+    const sub = plans.find(p => p.active && p.subsidy_amount > 0 && p.portal_visible);
+    assert(sub, '需要一個對外可見的補助方案');
+    const cfg = await session().ok('GET', '/api/public/booking-config');
+    const row = (cfg.plans || []).find(p => p.id === sub.id);
+    assert(row, '該方案應出現在對外表單');
+    assert(!('subsidy_amount' in row), '對外表單不應收到補助金額');
+    equal(row.has_subsidy, true, '要能判斷此方案有補助（用旗標，不用金額）');
+    equal(row.client_pay, sub.fee - sub.subsidy_amount, '個案自付金額仍要算對');
+    // 整份回應裡都不該出現那個數字（避免別的欄位又把它帶出去）
+    assert(!JSON.stringify(row).includes(`"subsidy_amount"`), '方案資料不應含補助金額欄位');
+    // 總額減自付就是補助金額，換個欄位照樣揭露，所以固定收費的方案也不送總額
+    if (sub.fee_mode !== 'choice') {
+      equal(row.fee, sub.fee - sub.subsidy_amount, '固定收費的補助方案不應送出方案總額');
+      assert(!JSON.stringify(row).includes(String(sub.subsidy_amount)) || sub.subsidy_amount === row.client_pay,
+        `回應裡不應出現補助金額 ${sub.subsidy_amount}`);
+    }
+    // 預約送出後的回覆也只寫個案自付
+    const slots = await (await fetch(
+      `${BASE}/api/public/booking-slots?counselor_id=2&plan_id=${sub.id}&days=40`)).json();
+    let slot = null;
+    for (const d of (slots.days || [])) for (const t of (d.slots || [])) { slot = slot || { date: d.date, time: t.start_time || t }; }
+    if (slot) {
+      const r = await fetch(BASE + '/api/public/bookings', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-real-ip': '10.5.5.5' },
+        body: JSON.stringify({ name: '補助揭露測試', phone: '0944555099', consent: true,
+          plan_id: sub.id, birth_date: '1995-01-01', counselor_id: 2,
+          date: slot.date, start_time: slot.time })
+      });
+      const d = await r.json();
+      equal(r.status, 200, '申請應送得出去：' + JSON.stringify(d));
+      assert(!('subsidy_amount' in d), '送出後的回覆也不應帶補助金額');
+    }
+  });
 
   section('團體單場請假與個人晤談歷程');
   await test('這一場請假的成員不送通知，點名預設未出席，也不會開收費單', async () => {

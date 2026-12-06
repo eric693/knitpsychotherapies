@@ -44,11 +44,18 @@ function planPublic(p) {
     : all;
   return {
     id: p.id, name: p.name, kind: p.kind, appt_type: p.appt_type,
-    fee_mode: p.fee_mode, fee: p.fee, fee_options: plans.parseOptions(p.fee_options),
+    fee_mode: p.fee_mode,
+    // 固定收費的方案送「個案要付的錢」而不是方案總額：補助方案的總額減掉自付額
+    // 就是補助金額，等於換個欄位照樣揭露。可選金額的方案本來就是在選民眾自己付多少，
+    // 那組數字就是對外價格，照送。
+    fee: p.fee_mode === 'choice' ? p.fee : Math.max(0, p.fee - p.subsidy_amount),
+    fee_options: plans.parseOptions(p.fee_options),
     session_minutes: plans.sessionMinutes(p),
     age_min: p.age_min, age_max: p.age_max, quota_per_year: p.quota_per_year,
     default_mode: p.default_mode || 'onsite',
-    subsidy_amount: p.subsidy_amount,
+    // 只送「有沒有補助」這個旗標，不送補助金額 —— 畫面不顯示它，
+    // 但留在公開 API 的回應裡，個案打開開發者工具一樣看得到。
+    has_subsidy: p.subsidy_amount > 0,
     // client_pay 才是民眾要付的錢；補助方案就是那筆場地費
     client_pay: Math.max(0, p.fee - p.subsidy_amount),
     self_pay: Math.max(0, p.fee - p.subsidy_amount),
