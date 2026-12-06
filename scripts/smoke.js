@@ -3810,6 +3810,37 @@ function startServer() {
     await admin.fails('POST', '/api/report-snapshots', { month: '亂填' }, '請指定月份');
   });
 
+  section('個案端卡片不揭露方案給付金額');
+  await test('「預約已成立」只寫個案自付，不寫方案另給付多少', async () => {
+    await admin.ok('PUT', '/api/line/settings',
+      { line_channel_secret: 'smoke-secret', line_channel_token: 'smoke-token' });
+    // 找一個有補助的方案（個案自付與總額不同），才驗得到這件事
+    const plans = await admin.ok('GET', '/api/service-plans');
+    const sub = plans.find(p => p.active && p.subsidy_amount > 0);
+    assert(sub, '展示資料裡要有補助方案才驗得到');
+    const c = await admin.ok('POST', '/api/clients', { name: '給付揭露測試', phone: '0944555021' });
+    const code = await admin.ok('POST', '/api/line/bind-code', { client_id: c.id });
+    const body = JSON.stringify({ events: [{ type: 'message', replyToken: 'rs1',
+      source: { userId: 'Usubsidy-card' }, message: { type: 'text', text: code.code } }] });
+    const sig = require('crypto').createHmac('sha256', 'smoke-secret').update(body).digest('base64');
+    await fetch(BASE + '/api/line/webhook', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-line-signature': sig }, body });
+
+    const day = addDays(ymd(new Date()), 14);
+    const a = await admin.ok('POST', '/api/appointments',
+      { client_id: c.id, counselor_id: 2, date: day, start_time: '11:00', plan_id: sub.id });
+    const recent = (await admin.ok('GET', '/api/line/status')).recent;
+    const n = recent.find(x => x.kind === 'booking_confirm' && x.appointment_id === a.id);
+    assert(n, '成立通知應留下紀錄');
+    const card = JSON.stringify((await admin.ok('GET', `/api/notifications/${n.id}`)).payload);
+    assert(card.includes('您需支付'), '卡片仍要寫個案自己要付多少');
+    assert(!card.includes('方案另給付'),
+      '卡片不應揭露方案給付金額（那是所方與補助單位之間的帳）：' + card.slice(0, 300));
+    assert(!card.includes(String(sub.subsidy_amount)),
+      `卡片不應出現補助金額 ${sub.subsidy_amount}：` + card.slice(0, 300));
+    await admin.ok('PUT', '/api/line/settings', { line_channel_token: '', line_channel_secret: '' });
+  });
+
   section('團體單場請假與個人晤談歷程');
   await test('這一場請假的成員不送通知，點名預設未出席，也不會開收費單', async () => {
     await admin.ok('PUT', '/api/line/settings',

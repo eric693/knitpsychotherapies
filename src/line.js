@@ -181,8 +181,9 @@ function bookingConfirmedFlex(a) {
       ...(a.topic_name ? [kv('主題', a.topic_name)] : []),
       kv('形式', a.mode === 'online' ? '線上視訊' : '到所晤談'),
       ...(a.mode === 'online' ? [] : [kv('地點', c.address || c.name)]),
-      ...(a.fee ? [kv('您需支付', `NT$ ${Number(a.self_pay !== undefined ? a.self_pay : a.fee).toLocaleString('zh-TW')}`
-        + `${a.subsidy_amount ? `（方案另給付 ${a.subsidy_amount}）` : ''}`)] : []),
+      // 只寫個案自己要付多少。方案給付多少是所方與補助單位之間的帳，
+      // 印在個案的卡片上只會引出「所以你們一次收 1800」這種誤會。
+      ...(a.fee ? [kv('您需支付', `NT$ ${Number(a.self_pay !== undefined ? a.self_pay : a.fee).toLocaleString('zh-TW')}`)] : []),
       noteBox(a.notice || msgText('line_text_booked_note'))
     ],
     footer
