@@ -435,10 +435,10 @@ router.get('/plan-income', requireStaff('reports'), (req, res) => {
         WHERE substr(a.date,1,7) = ? AND a.status IN ('done','no_show')
       UNION
       SELECT g.counselor_id FROM group_sessions s JOIN groups g ON g.id = s.group_id
-        WHERE s.status = 'done' AND substr(s.date,1,7) = ? AND g.lead_fee > 0
+        WHERE s.status = 'done' AND substr(s.date,1,7) = ?
       UNION
       SELECT g.co_counselor_id FROM group_sessions s JOIN groups g ON g.id = s.group_id
-        WHERE s.status = 'done' AND substr(s.date,1,7) = ? AND g.co_lead_fee > 0
+        WHERE s.status = 'done' AND substr(s.date,1,7) = ? AND g.co_counselor_id IS NOT NULL
     ) ${counselorFilter ? 'AND u.id = ?' : ''}`)
     .all(...(counselorFilter ? [month, month, month, counselorFilter] : [month, month, month]));
 
@@ -467,7 +467,19 @@ router.get('/plan-income', requireStaff('reports'), (req, res) => {
     'settled_share', 'unsettled_share', 'settled_gross', 'unsettled_gross', 'unsettled_sessions'];
   const total = Object.fromEntries(keys.map(k => [k, rows.reduce((a, r) => a + r[k], 0)]));
 
-  res.json({ month, rows, total });
+  // 當初沒選方案的晤談：沒有方案就沒有費率，報酬一路算成 0，而報表上只看得到
+  // 一個「未指定方案 0 元」的欄位，不會有人發現那位心理師那幾場等於白做。
+  // 列出來讓櫃檯當場補指定。
+  const noPlan = db.prepare(`SELECT a.id, a.date, a.start_time, a.status, a.fee, a.counselor_id,
+      u.name AS counselor_name, c.code AS client_code, c.name AS client_name
+    FROM appointments a
+    LEFT JOIN users u ON u.id = a.counselor_id
+    LEFT JOIN clients c ON c.id = a.client_id
+    WHERE a.plan_id IS NULL AND substr(a.date,1,7) = ? AND a.status IN ('done','no_show')
+      ${counselorFilter ? 'AND a.counselor_id = ?' : ''}
+    ORDER BY a.date, a.start_time`)
+    .all(...(counselorFilter ? [month, counselorFilter] : [month]));
+  res.json({ month, rows, total, no_plan: noPlan });
 });
 
 // 單一心理師的當月明細（可列印給心理師對帳）

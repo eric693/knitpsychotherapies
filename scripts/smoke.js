@@ -3810,6 +3810,53 @@ function startServer() {
     await admin.fails('POST', '/api/report-snapshots', { month: '亂填' }, '請指定月份');
   });
 
+  section('報酬：沒選方案的晤談與團體收入');
+  await test('沒選方案的已完成晤談會被列出來，且可事後補指定並重算報酬', async () => {
+    const month = ymd(new Date()).slice(0, 7);
+    const c = await admin.ok('POST', '/api/clients', { name: '無方案報酬測試', phone: '0933888001' });
+    const day = ymd(new Date());
+    const a = await admin.ok('POST', '/api/appointments',
+      { client_id: c.id, counselor_id: 2, date: day, start_time: '08:00', fee: 2000 });
+    await admin.ok('POST', `/api/appointments/${a.id}/status`, { status: 'done' });
+
+    const inc = await admin.ok('GET', `/api/plan-income?month=${month}`);
+    const listed = (inc.no_plan || []).find(x => x.id === a.id);
+    assert(listed, '沒選方案的已完成晤談要被列出來提醒，不能只顯示報酬 0');
+
+    const plans = await admin.ok('GET', '/api/service-plans');
+    const plan = plans.find(p => p.active && p.share_percent > 0);
+    assert(plan, '需要一個有設抽成的方案');
+    const out = await admin.ok('POST', `/api/appointments/${a.id}/assign-plan`, { plan_id: plan.id });
+    assert(out.counselor_share > 0, '補上方案後報酬要算得出來，實際為 ' + out.counselor_share);
+
+    const after = await admin.ok('GET', `/api/plan-income?month=${month}`);
+    assert(!(after.no_plan || []).some(x => x.id === a.id), '補完之後不該再列在待處理');
+    // 已經有方案的不給用這條路改，避免繞過「已完成不可修改」
+    await admin.fails('POST', `/api/appointments/${a.id}/assign-plan`, { plan_id: plan.id }, '已經有方案');
+  });
+  await test('團體向個案收的費用要出現在心理師收支', async () => {
+    const month = ymd(new Date()).slice(0, 7);
+    const g = await admin.ok('POST', '/api/groups',
+      { name: '團體收入測試', counselor_id: 2, capacity: 6, sessions_total: 2,
+        fee_per_session: 800, status: 'running' });
+    const m1 = await admin.ok('POST', '/api/clients', { name: '團收甲', phone: '0933888011' });
+    const m2 = await admin.ok('POST', '/api/clients', { name: '團收乙', phone: '0933888012' });
+    for (const m of [m1, m2]) await admin.ok('POST', `/api/groups/${g.id}/members`, { client_id: m.id });
+    const sess = await admin.ok('POST', `/api/groups/${g.id}/sessions`,
+      { date: ymd(new Date()), start_time: '13:00', end_time: '15:00' });
+    await admin.ok('POST', `/api/group-sessions/${sess.id}/complete`, {
+      attendance: [{ client_id: m1.id, attended: true }, { client_id: m2.id, attended: false }]
+    });
+
+    const inc = await admin.ok('GET', `/api/plan-income?month=${month}&counselor_id=2`);
+    const me = inc.rows.find(r => r.counselor_id === 2);
+    assert(me, '帶領者要出現在心理師收支');
+    const grp = me.plans.find(p => (p.plan_name || '').includes('團體收入測試'));
+    assert(grp, '團體要列成一個方案別：' + me.plans.map(p => p.plan_name).join('／'));
+    equal(grp.gross, 800, '一位出席、每場 800，服務總額應為 800');
+    equal(grp.self_pay, 800, '個案自付應為 800（缺席的那位不開單）');
+  });
+
   section('個案端卡片不揭露方案給付金額');
   await test('「預約已成立」只寫個案自付，不寫方案另給付多少', async () => {
     await admin.ok('PUT', '/api/line/settings',

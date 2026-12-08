@@ -247,6 +247,32 @@ router.post('/appointments', requireStaff('schedule'), async (req, res) => {
   res.json({ id: info.lastInsertRowid, room_id: roomId, warnings, usage: check.usage, notify });
 });
 
+// 補指定方案：已完成的晤談一律不可修改，但「當初沒選方案」是例外 ——
+// 沒方案就沒有費率，報酬一路算成 0，心理師那個月等於白做。
+// 原本連補都補不了（PUT 直接擋掉 done），只能請人去改資料庫。
+// 這裡只開放補上方案與主題、並重算報酬，時間、心理師、個案一律不動。
+router.post('/appointments/:id/assign-plan', requireStaff('billing'), (req, res) => {
+  const a = db.prepare('SELECT * FROM appointments WHERE id = ?').get(req.params.id);
+  if (!a) return res.status(404).json({ error: '找不到此預約' });
+  if (a.plan_id) return res.status(400).json({ error: '這筆已經有方案了，請由預約排程修改' });
+  const planId = Number(req.body.plan_id) || 0;
+  if (!planId) return res.status(400).json({ error: '請選擇方案' });
+  const plan = db.prepare('SELECT * FROM service_plans WHERE id = ?').get(planId);
+  if (!plan) return res.status(400).json({ error: '找不到此方案' });
+  const topicId = Number(req.body.topic_id) || null;
+  const quote = plans.resolveFee({
+    plan_id: planId, topic_id: topicId, counselor_id: a.counselor_id,
+    fee_choice: req.body.fee_choice, client_id: a.client_id
+  });
+  db.prepare(`UPDATE appointments SET plan_id = ?, topic_id = ?, fee = ?, subsidy_amount = ?,
+      counselor_share = ? WHERE id = ?`)
+    .run(planId, topicId, quote.fee, quote.subsidy_amount, quote.counselor_share, a.id);
+  audit('staff', req.user.id, req.user.name, '補指定方案', String(a.id),
+    { plan: plan.name, fee: quote.fee, share: quote.counselor_share, was_share: a.counselor_share });
+  res.json({ ok: true, fee: quote.fee, subsidy_amount: quote.subsidy_amount,
+    counselor_share: quote.counselor_share, plan_name: plan.name });
+});
+
 router.put('/appointments/:id', requireStaff('schedule'), async (req, res) => {
   const a = db.prepare('SELECT * FROM appointments WHERE id = ?').get(req.params.id);
   if (!a) return res.status(404).json({ error: '找不到此預約' });

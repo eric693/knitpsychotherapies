@@ -448,8 +448,18 @@ function groupMonthSessions(counselorId, month) {
   const id = Number(counselorId) || 0;
   return db.prepare(`SELECT s.id, s.date, s.start_time, s.end_time, s.session_no,
       g.id AS group_id, g.name AS group_name, g.counselor_id, g.co_counselor_id,
-      g.lead_fee, g.co_lead_fee,
-      (SELECT COUNT(*) FROM group_members m WHERE m.group_id = g.id AND m.status = 'active') AS member_count
+      g.lead_fee, g.co_lead_fee, g.fee_per_session,
+      (SELECT COUNT(*) FROM group_members m WHERE m.group_id = g.id AND m.status = 'active') AS member_count,
+      -- 實際出席人數：收入要照實際到場的人算，不是照報名人數
+      (SELECT COUNT(*) FROM group_attendance a WHERE a.session_id = s.id AND a.attended = 1) AS present,
+      -- 向個案收的錢：以這場開出、未作廢的收費單為準（合作單位付費的個案不另開單）
+      (SELECT COALESCE(SUM(i.amount),0) FROM invoices i
+        WHERE i.group_session_id = s.id AND i.status != 'void') AS invoiced,
+      (SELECT COALESCE(SUM(i.amount),0) FROM invoices i
+        WHERE i.group_session_id = s.id AND i.status = 'paid') AS invoiced_paid,
+      -- 合作單位付費的出席者：沒有個人收費單，那份錢走單位請款
+      (SELECT COUNT(*) FROM group_attendance a JOIN clients c ON c.id = a.client_id
+        WHERE a.session_id = s.id AND a.attended = 1 AND c.partner_id IS NOT NULL) AS partner_present
     FROM group_sessions s JOIN groups g ON g.id = s.group_id
     WHERE s.status = 'done' AND substr(s.date,1,7) = ?
       AND (g.counselor_id = ? OR g.co_counselor_id = ?)
@@ -457,20 +467,30 @@ function groupMonthSessions(counselorId, month) {
     .map(r => {
       const isCo = r.co_counselor_id === id && r.counselor_id !== id;
       const share = Number(isCo ? r.co_lead_fee : r.lead_fee) || 0;
+      // 團體這一場替所方收進多少：個案自付（已開單的部分）＋ 合作單位那邊該請的款。
+      // 原本這幾欄一律給 0，結果「心理師收支」看不到團體的收入 ——
+      // 所方一期團體收了好幾萬，報表上卻像完全沒發生過。
+      const self_pay = Number(r.invoiced) || 0;
+      const subsidy = (Number(r.partner_present) || 0) * (Number(r.fee_per_session) || 0);
       return {
         id: r.id, group_session: true, group_id: r.group_id,
         date: r.date, start_time: r.start_time, end_time: r.end_time,
         status: 'done', plan_id: null, topic_id: null, client_id: null,
-        client_code: '', client_name: `團體 ${r.group_name}（第 ${r.session_no} 場，${r.member_count} 人）`,
+        client_code: '', client_name: `團體 ${r.group_name}（第 ${r.session_no} 場，出席 ${r.present}/${r.member_count} 人）`,
         plan_name: `團體：${r.group_name}`, plan_kind: 'group',
         topic_name: isCo ? '協同帶領' : '帶領',
-        fee: 0, subsidy_amount: 0, self_pay: 0, subsidy: 0, venue: 0, gross: 0,
+        fee: self_pay, subsidy_amount: subsidy,
+        self_pay, subsidy, venue: 0, gross: self_pay + subsidy,
         counselor_share: share, share,
+        present: r.present, member_count: r.member_count,
         partner_name: '', invoice_status: '', settlement_status: '',
-        funding_channel: 'group', funding_status: 'none', settled: true
+        funding_channel: 'group', funding_status: 'none',
+        // 帶領費由所方直接給付，不等補助單位撥款；收款與否不影響這筆報酬
+        settled: true
       };
     })
-    .filter(r => r.share > 0);
+    // 沒設帶領費、又沒有任何收入的場次就不必列（整列都是 0，只會把報表撐長）
+    .filter(r => r.share > 0 || r.gross > 0);
 }
 
 // 方案別彙總（心理師本人看的版本：重點在自己的報酬，所方淨收仍列出以便對帳）

@@ -497,6 +497,19 @@ App.page('income', {
         ${UI.barChart(d.rows.map(r => ({ label: r.counselor_name, value: r.share, note: `${r.sessions} 場` })),
       { horizontal: true, format: v => UI.fmtMoney(v), title: '心理師報酬' })}
       </div>
+      ${(d.no_plan || []).length ? `<div class="card" style="border-left:4px solid var(--danger)">
+        <h3>有 ${d.no_plan.length} 場沒有指定方案，報酬算不出來</h3>
+        <div style="font-size:13px;color:var(--muted);margin-bottom:10px">
+          沒有方案就沒有費率，這幾場的心理師報酬一律是 0 —— 不是真的 0，是系統無從計算。
+          補上方案後會立刻依該方案的費率重算，收費金額也會一併更新。</div>
+        ${UI.table(['日期', '時間', '心理師', '個案', '狀態', '目前收費', ''], d.no_plan.map(n => `<tr>
+          <td>${n.date}</td><td>${(n.start_time || '').slice(0, 5)}</td>
+          <td>${UI.esc(n.counselor_name || '')}</td>
+          <td>${UI.esc(n.client_code || '')} ${UI.esc(n.client_name || '')}</td>
+          <td>${TW.appt_status[n.status] || n.status}</td>
+          <td>${UI.fmtMoney(n.fee)}</td>
+          <td><button class="btn tiny" data-fix="${n.id}">補指定方案</button></td></tr>`))}
+      </div>` : ''}
       ${d.rows.map(r => `<div class="card"><h3>${UI.esc(r.counselor_name)}
           <span style="font-size:13px;font-weight:400;color:var(--muted)">
             ${r.sessions} 場｜應收 ${UI.fmtMoney(r.gross)}｜報酬 ${UI.fmtMoney(r.share)}｜所方 ${UI.fmtMoney(r.center)}</span>
@@ -516,6 +529,36 @@ App.page('income', {
       </div>`).join('') || '<div class="empty">本月尚無已完成的晤談</div>'}`;
 
     el.querySelector('#m').onchange = e => { location.hash = `income/${e.target.value}`; };
+    el.querySelectorAll('[data-fix]').forEach(b => {
+      b.onclick = () => {
+        const planOpts = (App.meta.plans || []).map(p => [p.id, p.name]);
+        UI.modal({
+          title: '補指定方案',
+          body: `<div class="form-grid">
+            ${UI.select('plan_id', '方案', [['', '請選擇']].concat(planOpts))}
+            ${UI.select('topic_id', '主題', [['', '不指定主題']])}
+            <div class="form-row full" style="font-size:12.5px;color:var(--muted)">
+              只會補上方案與主題並重算收費與報酬，日期、心理師、個案都不會動。
+              這筆異動會寫進稽核軌跡。</div></div>`,
+          onOpen: el2 => {
+            const ps = el2.querySelector('[name=plan_id]');
+            const ts = el2.querySelector('[name=topic_id]');
+            ps.onchange = () => {
+              const plan = (App.meta.plans || []).find(p => String(p.id) === ps.value);
+              ts.innerHTML = ['<option value="">不指定主題</option>']
+                .concat(((plan && plan.topics) || []).map(t => `<option value="${t.id}">${UI.esc(t.name)}</option>`)).join('');
+            };
+          },
+          onSubmit: async el2 => {
+            const f = UI.formData(el2);
+            if (!f.plan_id) throw new Error('請選擇方案');
+            const r = await POST(`/appointments/${b.dataset.fix}/assign-plan`, f);
+            UI.toast(`已補上「${r.plan_name}」，報酬 ${UI.fmtMoney(r.counselor_share)}`);
+            App.go('income/' + month);
+          }
+        });
+      };
+    });
     el.querySelectorAll('[data-detail]').forEach(b => {
       b.onclick = async () => {
         const dd = await GET(`/plan-income/${b.dataset.detail}/detail?month=${month}`);
