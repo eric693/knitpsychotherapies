@@ -470,8 +470,11 @@ function groupMonthSessions(counselorId, month) {
       // 團體這一場替所方收進多少：個案自付（已開單的部分）＋ 合作單位那邊該請的款。
       // 原本這幾欄一律給 0，結果「心理師收支」看不到團體的收入 ——
       // 所方一期團體收了好幾萬，報表上卻像完全沒發生過。
-      const self_pay = Number(r.invoiced) || 0;
-      const subsidy = (Number(r.partner_present) || 0) * (Number(r.fee_per_session) || 0);
+      // 收入只掛在帶領者身上。協同帶領者那一列若也帶同一筆收入，全所合計會把
+      // 這場的錢算兩次（實測：十一月各心理師加總 40,000，實際收費單只有 36,000）。
+      // 協同的那一列只呈現他自己的帶領費。
+      const self_pay = isCo ? 0 : (Number(r.invoiced) || 0);
+      const subsidy = isCo ? 0 : (Number(r.partner_present) || 0) * (Number(r.fee_per_session) || 0);
       return {
         id: r.id, group_session: true, group_id: r.group_id,
         date: r.date, start_time: r.start_time, end_time: r.end_time,
@@ -497,7 +500,9 @@ function groupMonthSessions(counselorId, month) {
 function sumByPlan(rows) {
   const map = new Map();
   for (const r of rows) {
-    const key = r.plan_id || 0;
+    // 團體沒有 plan_id，若一律歸到 key 0，所有團體與「未指定方案」的晤談會被併成
+    // 同一行，名稱還是取第一筆的 —— 報表上看起來像只帶了一個團體。各團體自成一列。
+    const key = r.group_session ? `group:${r.group_id}` : (r.plan_id || 0);
     if (!map.has(key)) {
       map.set(key, { plan_id: r.plan_id, plan_name: r.plan_name || '未指定方案', plan_kind: r.plan_kind || '',
         sessions: 0, no_shows: 0, gross: 0, subsidy: 0, self_pay: 0, venue: 0, share: 0,

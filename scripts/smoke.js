@@ -3856,6 +3856,27 @@ function startServer() {
     equal(grp.gross, 800, '一位出席、每場 800，服務總額應為 800');
     equal(grp.self_pay, 800, '個案自付應為 800（缺席的那位不開單）');
   });
+  await test('有協同帶領者時，團體收入只算一次', async () => {
+    const month = ymd(new Date()).slice(0, 7);
+    const g = await admin.ok('POST', '/api/groups',
+      { name: '協同收入測試', counselor_id: 2, co_counselor_id: 3, capacity: 6,
+        sessions_total: 1, fee_per_session: 1000, lead_fee: 600, co_lead_fee: 300, status: 'running' });
+    const m1 = await admin.ok('POST', '/api/clients', { name: '協同收入甲', phone: '0933888021' });
+    await admin.ok('POST', `/api/groups/${g.id}/members`, { client_id: m1.id });
+    const sess = await admin.ok('POST', `/api/groups/${g.id}/sessions`,
+      { date: ymd(new Date()), start_time: '16:00', end_time: '18:00' });
+    await admin.ok('POST', `/api/group-sessions/${sess.id}/complete`,
+      { attendance: [{ client_id: m1.id, attended: true }] });
+
+    const inc = await admin.ok('GET', `/api/plan-income?month=${month}`);
+    const key = '團體：協同收入測試';
+    let gross = 0, share = 0;
+    for (const r of inc.rows) for (const p of r.plans) {
+      if (p.plan_name === key) { gross += p.gross; share += p.share; }
+    }
+    equal(gross, 1000, '一位出席、每場 1000，全所只應認列一次 1000（不是帶領者與協同各一份）');
+    equal(share, 900, '兩個人的帶領費仍要各自計入：600 + 300');
+  });
 
   section('個案端卡片不揭露方案給付金額');
   await test('「預約已成立」只寫個案自付，不寫方案另給付多少', async () => {
