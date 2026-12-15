@@ -448,7 +448,7 @@ function groupMonthSessions(counselorId, month) {
   const id = Number(counselorId) || 0;
   return db.prepare(`SELECT s.id, s.date, s.start_time, s.end_time, s.session_no,
       g.id AS group_id, g.name AS group_name, g.counselor_id, g.co_counselor_id,
-      g.lead_fee, g.co_lead_fee, g.fee_per_session,
+      g.lead_fee, g.co_lead_fee, g.lead_fee_mode, g.co_lead_fee_mode, g.fee_per_session,
       (SELECT COUNT(*) FROM group_members m WHERE m.group_id = g.id AND m.status = 'active') AS member_count,
       -- 實際出席人數：收入要照實際到場的人算，不是照報名人數
       (SELECT COUNT(*) FROM group_attendance a WHERE a.session_id = s.id AND a.attended = 1) AS present,
@@ -466,7 +466,11 @@ function groupMonthSessions(counselorId, month) {
     ORDER BY s.date, s.start_time`).all(month, id, id)
     .map(r => {
       const isCo = r.co_counselor_id === id && r.counselor_id !== id;
-      const share = Number(isCo ? r.co_lead_fee : r.lead_fee) || 0;
+      // 帶領費兩種算法：一場固定，或按實際出席人數乘。按人頭時有人請假那一場就少算
+      // 一份 —— 所內的拆法是「少一個人少 300」，固定金額表達不出來。
+      const amount = Number(isCo ? r.co_lead_fee : r.lead_fee) || 0;
+      const mode = (isCo ? r.co_lead_fee_mode : r.lead_fee_mode) || 'session';
+      const share = mode === 'head' ? amount * (Number(r.present) || 0) : amount;
       // 團體這一場替所方收進多少：個案自付（已開單的部分）＋ 合作單位那邊該請的款。
       // 原本這幾欄一律給 0，結果「心理師收支」看不到團體的收入 ——
       // 所方一期團體收了好幾萬，報表上卻像完全沒發生過。
@@ -486,6 +490,8 @@ function groupMonthSessions(counselorId, month) {
         self_pay, subsidy, venue: 0, gross: self_pay + subsidy,
         counselor_share: share, share,
         present: r.present, member_count: r.member_count,
+        // 報酬單與明細要講得出「這個數字怎麼來的」，不然按人頭時每場金額都不一樣
+        share_basis: mode === 'head' ? `${amount} × 出席 ${r.present} 人` : '每場固定',
         partner_name: '', invoice_status: '', settlement_status: '',
         funding_channel: 'group', funding_status: 'none',
         // 帶領費由所方直接給付，不等補助單位撥款；收款與否不影響這筆報酬

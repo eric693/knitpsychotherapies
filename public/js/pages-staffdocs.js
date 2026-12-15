@@ -185,6 +185,8 @@ App.page('my-payout', {
       return `<tr><td>${r.date}</td><td>${(r.start_time || '').slice(0, 5)}</td>
           <td>${UI.esc(r.client_code || '')} ${UI.esc(r.client_name || '')}</td>
           <td>${UI.esc(r.plan_name || '－')}${r.topic_name ? '／' + UI.esc(r.topic_name) : ''}
+            ${r.share_basis && r.share_basis !== '每場固定'
+    ? `<div style="font-size:12px;color:var(--muted)">報酬：${UI.esc(r.share_basis)}</div>` : ''}
             ${r.partner_name ? `<br><span style="font-size:12px;color:var(--muted)">${UI.esc(r.partner_name)}</span>` : ''}</td>
           <td>${TW.appt_status[r.status] || r.status}</td>
           <td>${money(r.self_pay)}</td><td>${money(r.subsidy)}</td>

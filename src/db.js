@@ -290,8 +290,12 @@ db.exec(`CREATE TABLE IF NOT EXISTS group_session_leaves (
 // 帶領者與協同帶領者常常拆法不同（協同多半領一半），所以兩個金額分開存，
 // 不套方案費率 —— 方案費率是「一位個案一次晤談」的拆法，套到團體會算錯。
 ensureColumns('groups', {
-  lead_fee: 'INTEGER NOT NULL DEFAULT 0',            // 帶領者每場給付
-  co_lead_fee: 'INTEGER NOT NULL DEFAULT 0'          // 協同帶領者每場給付
+  lead_fee: 'INTEGER NOT NULL DEFAULT 0',            // 帶領者給付（金額）
+  co_lead_fee: 'INTEGER NOT NULL DEFAULT 0',         // 協同帶領者給付（金額）
+  // 上面兩個金額怎麼算：session 一場固定／head 按實際出席人數乘
+  // （有人請假那一場就少算一份，這是所內實際的拆法）
+  lead_fee_mode: "TEXT NOT NULL DEFAULT 'session'",
+  co_lead_fee_mode: "TEXT NOT NULL DEFAULT 'session'"
 });
 ensureColumns('payouts', {
   pay_date: "TEXT NOT NULL DEFAULT ''",              // 支領日期（列印勞務報酬單用）

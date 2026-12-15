@@ -3893,6 +3893,75 @@ function startServer() {
     equal(grp.gross, 800, '一位出席、每場 800，服務總額應為 800');
     equal(grp.self_pay, 800, '個案自付應為 800（缺席的那位不開單）');
   });
+  await test('帶領費可按出席人數計算：有人請假就少算一份', async () => {
+    const month = ymd(new Date()).slice(0, 7);
+    const g = await admin.ok('POST', '/api/groups',
+      { name: '按人頭帶領費測試', counselor_id: 2, co_counselor_id: 3, capacity: 8,
+        sessions_total: 1, fee_per_session: 0,
+        lead_fee: 2000, lead_fee_mode: 'session',
+        co_lead_fee: 300, co_lead_fee_mode: 'head', status: 'running' });
+    const members = [];
+    for (let i = 1; i <= 3; i++) {
+      const c = await admin.ok('POST', '/api/clients',
+        { name: `按人頭測試${i}`, phone: `093388804${i}` });
+      await admin.ok('POST', `/api/groups/${g.id}/members`, { client_id: c.id });
+      members.push(c);
+    }
+    // 場次要落在同一個月，否則查當月收支當然找不到
+    const sess = await admin.ok('POST', `/api/groups/${g.id}/sessions`,
+      { date: ymd(new Date()), start_time: '21:30', end_time: '23:00' });
+    // 三個人報名，一位請假只有兩位出席
+    await admin.ok('POST', `/api/group-sessions/${sess.id}/complete`, {
+      attendance: members.map((m, i) => ({ client_id: m.id, attended: i < 2 })),
+      leave_client_ids: [members[2].id]
+    });
+
+    const inc = await admin.ok('GET', `/api/plan-income?month=${month}`);
+    const pick = cid => {
+      const r = inc.rows.find(x => x.counselor_id === cid);
+      return r && r.plans.find(p => p.plan_name === '團體：按人頭帶領費測試');
+    };
+    equal(pick(2).share, 2000, '帶領者設每場固定，出席幾人都是 2000');
+    equal(pick(3).share, 600, '協同設每位出席者 300，兩位出席應為 600（請假那位不算）');
+  });
+  await test('補設心理師專屬費率後，可依現行費率重算當月報酬', async () => {
+    // 放到下個月：展示資料的當月已經有「已付款」的報酬單，那種月份本來就不給重算
+    const day = addDays(ymd(new Date()), 40);
+    const month = day.slice(0, 7);
+    const plans2 = await admin.ok('GET', '/api/service-plans');
+    const plan = plans2.find(p => p.active && p.share_percent > 0 && p.subsidy_amount === 0);
+    const c = await admin.ok('POST', '/api/clients', { name: '重算費率測試', phone: '0933888051' });
+    const a = await admin.ok('POST', '/api/appointments',
+      { client_id: c.id, counselor_id: 2, date: day, start_time: '07:30', plan_id: plan.id });
+    await admin.ok('POST', `/api/appointments/${a.id}/status`, { status: 'done' });
+    const before = (await admin.ok('GET', `/api/plan-income?month=${month}&counselor_id=2`));
+    const locked = before.rows.find(r => r.counselor_id === 2).share;
+    assert(locked > 0, '完成時應先鎖定一個報酬');
+
+    // 事後補上這位心理師的專屬費率（九成）
+    await admin.ok('PUT', `/api/service-plans/${plan.id}/counselors`,
+      { restrict: false, counselor_ids: [] }).catch(() => {});
+    await admin.ok('POST', `/api/service-plans/${plan.id}/rates`,
+      { counselor_id: 2, share_mode: 'percent', share_percent: 0.9,
+        share_mode_assigned: 'percent', share_percent_assigned: 0.9 });
+
+    const mid = await admin.ok('GET', `/api/plan-income?month=${month}`);
+    const stale = (mid.stale || []).find(x => x.id === a.id);
+    assert(stale, '鎖定值與現行費率不同的場次要被列出來');
+    assert(stale.current > stale.locked, `現行費率應該比較高：${stale.locked} → ${stale.current}`);
+
+    const out = await admin.ok('POST', '/api/plan-income/recompute', { month });
+    assert(out.changed > 0, '應該有場次被重算');
+    const after = await admin.ok('GET', `/api/plan-income?month=${month}`);
+    assert(!(after.stale || []).some(x => x.id === a.id), '重算後就不該再列為待處理');
+
+    // 已付款的月份不給回頭動數字
+    const thisMonth = ymd(new Date()).slice(0, 7);
+    const now = await admin.ok('GET', `/api/plan-income?month=${thisMonth}`);
+    if (now.payout_paid) {
+      await admin.fails('POST', '/api/plan-income/recompute', { month: thisMonth }, '已付款');
+    }
+  });
   await test('有協同帶領者時，團體收入只算一次', async () => {
     const month = ymd(new Date()).slice(0, 7);
     const g = await admin.ok('POST', '/api/groups',

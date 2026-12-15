@@ -494,7 +494,57 @@ router.get('/plan-income', requireStaff('reports'), (req, res) => {
       ${counselorFilter ? 'AND a.counselor_id = ?' : ''}
     ORDER BY a.date`)
     .all(...(counselorFilter ? [month, counselorFilter] : [month]));
-  res.json({ month, rows, total, no_plan: noPlan, mismatch });
+  // 報酬在晤談按下「完成」當下鎖定，事後調費率不會回頭變動 —— 這是為了保護已經
+  // 結算過的月份。但所方剛設好某位心理師的專屬費率時，看到的卻還是舊數字，
+  // 會以為費率沒生效。把「鎖定值與現行費率算出來不同」的場次列出來，要不要重算由人決定。
+  const stale = [];
+  for (const a of db.prepare(`SELECT a.id, a.date, a.counselor_id, a.plan_id, a.topic_id, a.client_id,
+      a.fee, a.counselor_share, p.name AS plan_name, u.name AS counselor_name,
+      c.code AS client_code, c.name AS client_name
+    FROM appointments a
+    LEFT JOIN service_plans p ON p.id = a.plan_id
+    LEFT JOIN users u ON u.id = a.counselor_id
+    LEFT JOIN clients c ON c.id = a.client_id
+    WHERE substr(a.date,1,7) = ? AND a.status IN ('done','no_show') AND a.plan_id IS NOT NULL
+      ${counselorFilter ? 'AND a.counselor_id = ?' : ''}`)
+    .all(...(counselorFilter ? [month, counselorFilter] : [month]))) {
+    const q = require('../plans').resolveFee({ plan_id: a.plan_id, topic_id: a.topic_id,
+      counselor_id: a.counselor_id, fee_override: a.fee, client_id: a.client_id });
+    if (q.counselor_share !== a.counselor_share) {
+      stale.push({ id: a.id, date: a.date, plan_name: a.plan_name, counselor_name: a.counselor_name,
+        client_code: a.client_code, client_name: a.client_name,
+        locked: a.counselor_share, current: q.counselor_share });
+    }
+  }
+  // 這個月的報酬單若已經付款，就不該再回頭動數字
+  const paidPayout = db.prepare("SELECT COUNT(*) n FROM payouts WHERE month = ? AND status = 'paid'")
+    .get(month).n > 0;
+  res.json({ month, rows, total, no_plan: noPlan, mismatch, stale, payout_paid: paidPayout });
+});
+
+// 依現行費率重算某個月的報酬。報酬平常鎖定不動，這是刻意的例外：
+// 所方補設了心理師專屬費率之後，要讓既有場次跟上。已付款的月份一律不給動。
+router.post('/plan-income/recompute', requireStaff('payouts'), (req, res) => {
+  const month = String(req.body.month || '');
+  if (!/^\d{4}-\d{2}$/.test(month)) return res.status(400).json({ error: '月份格式應為 YYYY-MM' });
+  const paid = db.prepare("SELECT COUNT(*) n FROM payouts WHERE month = ? AND status = 'paid'").get(month).n;
+  if (paid) return res.status(400).json({ error: `${month} 已有已付款的報酬單，不可回頭重算；請改開調整單處理差額` });
+  const rows = db.prepare(`SELECT id, date, counselor_id, plan_id, topic_id, client_id, fee, counselor_share
+    FROM appointments WHERE substr(date,1,7) = ? AND status IN ('done','no_show') AND plan_id IS NOT NULL`)
+    .all(month);
+  let changed = 0, delta = 0;
+  const tx = db.transaction(() => {
+    for (const a of rows) {
+      const q = require('../plans').resolveFee({ plan_id: a.plan_id, topic_id: a.topic_id,
+        counselor_id: a.counselor_id, fee_override: a.fee, client_id: a.client_id });
+      if (q.counselor_share === a.counselor_share) continue;
+      db.prepare('UPDATE appointments SET counselor_share = ? WHERE id = ?').run(q.counselor_share, a.id);
+      changed++; delta += q.counselor_share - a.counselor_share;
+    }
+  });
+  tx();
+  audit('staff', req.user.id, req.user.name, '依現行費率重算報酬', month, { changed, delta });
+  res.json({ ok: true, changed, delta });
 });
 
 // 單一心理師的當月明細（可列印給心理師對帳）

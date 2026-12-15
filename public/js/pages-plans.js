@@ -510,6 +510,25 @@ App.page('income', {
           <td>${UI.fmtMoney(n.fee)}</td>
           <td><button class="btn tiny" data-fix="${n.id}">補指定方案</button></td></tr>`))}
       </div>` : ''}
+      ${(d.stale || []).length ? `<div class="card" style="border-left:4px solid var(--primary)">
+        <h3>有 ${d.stale.length} 場的報酬是用舊費率鎖定的</h3>
+        <div style="font-size:13px;color:var(--muted);margin-bottom:10px">
+          報酬在晤談按下「完成」當下就鎖定，之後調費率不會回頭變動 —— 這是為了保護已經結算過的月份。
+          所以剛設好心理師專屬費率時，既有場次看到的還是舊數字。確認費率沒問題後，
+          可以按下方按鈕讓這個月跟上。${d.payout_paid ? '（本月已有已付款的報酬單，不開放重算）' : ''}</div>
+        ${UI.table(['日期', '心理師', '個案', '方案', '目前記的', '依現行費率'], d.stale.slice(0, 50).map(x => `<tr>
+          <td>${x.date}</td><td>${UI.esc(x.counselor_name || '')}</td>
+          <td>${UI.esc(x.client_code || '')} ${UI.esc(x.client_name || '')}</td>
+          <td>${UI.esc(x.plan_name || '')}</td>
+          <td>${UI.fmtMoney(x.locked)}</td>
+          <td><strong>${UI.fmtMoney(x.current)}</strong></td></tr>`))}
+        <div class="toolbar" style="margin-top:10px">
+          <div style="font-size:13px">合計差額
+            <strong>${UI.fmtMoney(d.stale.reduce((a, x) => a + (x.current - x.locked), 0))}</strong></div>
+          <div class="spacer"></div>
+          <button class="btn" id="recalc"${d.payout_paid ? ' disabled' : ''}>依現行費率重算 ${d.month}</button>
+        </div>
+      </div>` : ''}
       ${(d.mismatch || []).length ? `<div class="card" style="border-left:4px solid var(--warn,#b8860b)">
         <h3>有 ${d.mismatch.length} 筆的收費金額與預約對不起來</h3>
         <div style="font-size:13px;color:var(--muted);margin-bottom:10px">
@@ -546,6 +565,17 @@ App.page('income', {
       </div>`).join('') || '<div class="empty">本月尚無已完成的晤談</div>'}`;
 
     el.querySelector('#m').onchange = e => { location.hash = `income/${e.target.value}`; };
+    const recalc = el.querySelector('#recalc');
+    if (recalc) recalc.onclick = async () => {
+      const sum = d.stale.reduce((a, x) => a + (x.current - x.locked), 0);
+      if (!await UI.confirm(`將 ${month} 的 ${d.stale.length} 場報酬改用現行費率重算，`
+        + `合計${sum >= 0 ? '增加' : '減少'} ${UI.fmtMoney(Math.abs(sum))}。確定嗎？`)) return;
+      try {
+        const r = await POST('/plan-income/recompute', { month });
+        UI.toast(`已重算 ${r.changed} 場，合計 ${UI.fmtMoney(r.delta)}`);
+        App.go('income/' + month);
+      } catch (e) { UI.err(e); }
+    };
     el.querySelectorAll('[data-fix]').forEach(b => {
       b.onclick = () => {
         const planOpts = (App.meta.plans || []).map(p => [p.id, p.name]);
