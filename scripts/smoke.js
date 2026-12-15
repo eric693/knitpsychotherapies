@@ -3833,6 +3833,43 @@ function startServer() {
     assert(!(after.no_plan || []).some(x => x.id === a.id), '補完之後不該再列在待處理');
     // 已經有方案的不給用這條路改，避免繞過「已完成不可修改」
     await admin.fails('POST', `/api/appointments/${a.id}/assign-plan`, { plan_id: plan.id }, '已經有方案');
+
+    // 完成時開出的收費單也要跟著更新，否則收費管理與心理師收支兩邊各說各話
+    const invs = (await admin.ok('GET', `/api/clients/${c.id}`)).invoices
+      .filter(i => i.appointment_id === a.id && i.status !== 'void');
+    equal(invs.length, 1, '這一場應該只有一張收費單');
+    assert(invs[0].item.includes(plan.name),
+      `收費單品名要跟著改成方案名稱，實際為「${invs[0].item}」`);
+    equal(invs[0].plan_id, plan.id, '收費單要記住是哪個方案');
+    equal(invs[0].amount, out.fee, '未收款的收費單金額要跟著方案重算');
+  });
+  await test('已收款的收費單不被改金額，但會提醒差額', async () => {
+    const month = ymd(new Date()).slice(0, 7);
+    const c = await admin.ok('POST', '/api/clients', { name: '已收款補方案測試', phone: '0933888031' });
+    const a = await admin.ok('POST', '/api/appointments',
+      { client_id: c.id, counselor_id: 2, date: addDays(ymd(new Date()), 21), start_time: '09:30', fee: 1000 });
+    await admin.ok('POST', `/api/appointments/${a.id}/status`, { status: 'done' });
+    const inv = (await admin.ok('GET', `/api/clients/${c.id}`)).invoices
+      .find(i => i.appointment_id === a.id && i.status !== 'void');
+    await admin.ok('POST', `/api/invoices/${inv.id}/pay`, { method: '現金' });
+
+    const plans2 = await admin.ok('GET', '/api/service-plans');
+    const plan = plans2.find(p => p.active && p.fee > 1000 && p.subsidy_amount === 0);
+    assert(plan, '需要一個收費高於 1000 的自費方案');
+    const out = await admin.ok('POST', `/api/appointments/${a.id}/assign-plan`, { plan_id: plan.id });
+    assert(out.invoice_note && out.invoice_note.includes('差額'),
+      '已收款又金額不同時要回報差額，實際為：' + out.invoice_note);
+    const after = (await admin.ok('GET', `/api/clients/${c.id}`)).invoices
+      .find(i => i.id === inv.id);
+    equal(after.amount, 1000, '已收款的金額不可被系統自己改掉（收據已經給出去了）');
+    assert(after.item.includes(plan.name), '但品名與方案仍要補上，兩邊才看得到同一個方案');
+    // 兩邊金額對不起來就要被列進對帳提醒，否則永遠兜不攏也沒人知道為什麼
+    const inc = await admin.ok('GET', `/api/plan-income?month=${addDays(ymd(new Date()), 21).slice(0, 7)}`);
+    const flagged = (inc.mismatch || []).find(m => m.id === a.id);
+    assert(flagged, '金額對不起來的應列入對帳提醒');
+    equal(flagged.amount, 1000, '提醒要寫出已開金額');
+    equal(flagged.fee, plan.fee, '也要寫出預約（方案）金額');
+    void month;
   });
   await test('團體向個案收的費用要出現在心理師收支', async () => {
     const month = ymd(new Date()).slice(0, 7);

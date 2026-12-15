@@ -510,6 +510,23 @@ App.page('income', {
           <td>${UI.fmtMoney(n.fee)}</td>
           <td><button class="btn tiny" data-fix="${n.id}">補指定方案</button></td></tr>`))}
       </div>` : ''}
+      ${(d.mismatch || []).length ? `<div class="card" style="border-left:4px solid var(--warn,#b8860b)">
+        <h3>有 ${d.mismatch.length} 筆的收費金額與預約對不起來</h3>
+        <div style="font-size:13px;color:var(--muted);margin-bottom:10px">
+          同一次晤談，收費管理與心理師收支顯示的金額不同，多半是完成後才改方案、
+          或當初手動調過費用。已收款的收費單系統不會自己改 —— 收據已經給出去了，
+          要補收或退費請到收費管理處理。</div>
+        ${UI.table(['日期', '個案', '心理師', '收費單品名', '已開金額', '預約金額', '狀態', '收據'],
+    d.mismatch.map(m => `<tr>
+      <td>${m.date}</td>
+      <td>${UI.esc(m.client_code || '')} ${UI.esc(m.client_name || '')}</td>
+      <td>${UI.esc(m.counselor_name || '')}</td>
+      <td>${UI.esc(m.item || '')}</td>
+      <td>${UI.fmtMoney(m.amount)}</td>
+      <td>${UI.fmtMoney(m.fee)}<div style="font-size:12px;color:var(--muted)">${UI.esc(m.plan_name || '未指定方案')}</div></td>
+      <td>${TW.inv_status[m.status] || m.status}</td>
+      <td>${UI.esc(m.receipt_no || '')}</td></tr>`))}
+      </div>` : ''}
       ${d.rows.map(r => `<div class="card"><h3>${UI.esc(r.counselor_name)}
           <span style="font-size:13px;font-weight:400;color:var(--muted)">
             ${r.sessions} 場｜應收 ${UI.fmtMoney(r.gross)}｜報酬 ${UI.fmtMoney(r.share)}｜所方 ${UI.fmtMoney(r.center)}</span>
@@ -553,7 +570,9 @@ App.page('income', {
             const f = UI.formData(el2);
             if (!f.plan_id) throw new Error('請選擇方案');
             const r = await POST(`/appointments/${b.dataset.fix}/assign-plan`, f);
-            UI.toast(`已補上「${r.plan_name}」，報酬 ${UI.fmtMoney(r.counselor_share)}`);
+            // 收費單已收款、金額又對不上時要講出來，否則差額沒有人會發現
+            if (r.invoice_note) await UI.confirm(r.invoice_note);
+            else UI.toast(`已補上「${r.plan_name}」，報酬 ${UI.fmtMoney(r.counselor_share)}`);
             App.go('income/' + month);
           }
         });

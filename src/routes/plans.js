@@ -479,7 +479,22 @@ router.get('/plan-income', requireStaff('reports'), (req, res) => {
       ${counselorFilter ? 'AND a.counselor_id = ?' : ''}
     ORDER BY a.date, a.start_time`)
     .all(...(counselorFilter ? [month, counselorFilter] : [month]));
-  res.json({ month, rows, total, no_plan: noPlan });
+  // 預約與收費單對不起來的：同一次晤談，收費管理寫一個金額、心理師收支寫另一個。
+  // 多半是完成後才改方案、或當初手動調過費用。金額已收款就不該由系統自己改，
+  // 但一定要讓櫃檯看到，否則兩張報表永遠兜不攏也沒人知道為什麼。
+  const mismatch = db.prepare(`SELECT a.id, a.date, a.fee, i.id AS invoice_id, i.item,
+      i.amount, i.status, i.receipt_no, p.name AS plan_name,
+      u.name AS counselor_name, c.code AS client_code, c.name AS client_name
+    FROM appointments a
+    JOIN invoices i ON i.appointment_id = a.id AND i.status != 'void'
+    LEFT JOIN service_plans p ON p.id = a.plan_id
+    LEFT JOIN users u ON u.id = a.counselor_id
+    LEFT JOIN clients c ON c.id = a.client_id
+    WHERE substr(a.date,1,7) = ? AND a.fee != i.amount
+      ${counselorFilter ? 'AND a.counselor_id = ?' : ''}
+    ORDER BY a.date`)
+    .all(...(counselorFilter ? [month, counselorFilter] : [month]));
+  res.json({ month, rows, total, no_plan: noPlan, mismatch });
 });
 
 // 單一心理師的當月明細（可列印給心理師對帳）

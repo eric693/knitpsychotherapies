@@ -264,13 +264,39 @@ router.post('/appointments/:id/assign-plan', requireStaff('billing'), (req, res)
     plan_id: planId, topic_id: topicId, counselor_id: a.counselor_id,
     fee_choice: req.body.fee_choice, client_id: a.client_id
   });
+  // 這一場完成時已經開過收費單了（當時沒方案，單據上只寫「晤談費用」）。
+  // 只改預約不改單據，收費管理與心理師收支就會各說各話 —— 同一次晤談，
+  // 一邊寫「晤談費用 2000」、一邊寫「個別治療／諮商」，櫃檯無從對帳。
+  const inv = db.prepare(`SELECT * FROM invoices
+    WHERE appointment_id = ? AND status != 'void' ORDER BY id LIMIT 1`).get(a.id);
+  let invoiceNote = '';
+  if (inv) {
+    const item = `${a.date} ${plan.name}${quote.subsidy_amount ? '（自付場地費）' : ''}`;
+    if (inv.status === 'paid' || inv.status === 'refunded') {
+      // 已收款的單據不改金額 —— 收據已經給出去了，金額要動得走退費或補收。
+      // 品名與方案仍然補上，至少兩邊看到的是同一個方案。
+      db.prepare(`UPDATE invoices SET item = ?, plan_id = ?, topic_id = ?,
+          subsidy_program = ? WHERE id = ?`)
+        .run(item, planId, topicId, quote.subsidy_program || '', inv.id);
+      if (inv.amount !== quote.fee) {
+        invoiceNote = `這張收費單已收款 ${inv.amount} 元，但此方案應收 ${quote.fee} 元，`
+          + `差額 ${Math.abs(quote.fee - inv.amount)} 元請另行補收或退費（收據 ${inv.receipt_no || inv.id}）`;
+      }
+    } else {
+      db.prepare(`UPDATE invoices SET item = ?, amount = ?, plan_id = ?, topic_id = ?,
+          subsidy_program = ?, subsidy_amount = ?, self_pay = ? WHERE id = ?`)
+        .run(item, quote.fee, planId, topicId, quote.subsidy_program || '',
+          quote.subsidy_amount || 0, quote.fee, inv.id);
+    }
+  }
   db.prepare(`UPDATE appointments SET plan_id = ?, topic_id = ?, fee = ?, subsidy_amount = ?,
       counselor_share = ? WHERE id = ?`)
     .run(planId, topicId, quote.fee, quote.subsidy_amount, quote.counselor_share, a.id);
   audit('staff', req.user.id, req.user.name, '補指定方案', String(a.id),
-    { plan: plan.name, fee: quote.fee, share: quote.counselor_share, was_share: a.counselor_share });
+    { plan: plan.name, fee: quote.fee, share: quote.counselor_share, was_share: a.counselor_share,
+      invoice: inv ? inv.id : null, invoice_status: inv ? inv.status : '' });
   res.json({ ok: true, fee: quote.fee, subsidy_amount: quote.subsidy_amount,
-    counselor_share: quote.counselor_share, plan_name: plan.name });
+    counselor_share: quote.counselor_share, plan_name: plan.name, invoice_note: invoiceNote });
 });
 
 router.put('/appointments/:id', requireStaff('schedule'), async (req, res) => {
