@@ -3810,6 +3810,66 @@ function startServer() {
     await admin.fails('POST', '/api/report-snapshots', { month: '亂填' }, '請指定月份');
   });
 
+  section('艾瑞克 1218 回饋：量表前後測列印、同意書帶個資');
+  await test('量表可標前測／後測，附表1 把 BSRS-5 與 WHO-5 印在同一張', async () => {
+    const c = await admin.ok('POST', '/api/clients',
+      { name: '附表一測試', phone: '0922777001', id_no: 'A123456789',
+        address: '臺中市西區測試路 1 號', birth_date: '1990-05-05' });
+    await admin.ok('POST', '/api/assessments',
+      { client_id: c.id, scale: 'BSRS5', stage: 'pre', answers: [1, 2, 1, 0, 1, 0] });
+    await admin.ok('POST', '/api/assessments',
+      { client_id: c.id, scale: 'WHO5', stage: 'pre', answers: [3, 3, 2, 2, 3] });
+    // 後測另一組，確認兩組不會互相混到
+    await admin.ok('POST', '/api/assessments',
+      { client_id: c.id, scale: 'BSRS5', stage: 'post', answers: [0, 0, 0, 0, 0, 0] });
+
+    const list = await admin.ok('GET', `/api/assessments?client_id=${c.id}`);
+    equal(list.filter(x => x.stage === 'pre').length, 2, '前測應有兩份（BSRS-5 與 WHO-5）');
+    equal(list.filter(x => x.stage === 'post').length, 1, '後測應有一份');
+
+    const html = await admin.ok('GET', `/api/clients/${c.id}/scale-form/print?stage=pre`);
+    assert(/簡式健康量表（BSRS-5）/.test(html), '附表1 要有 BSRS-5 區塊');
+    assert(/幸福指標量表（WHO-5）/.test(html), '同一張也要有 WHO-5 區塊');
+    assert(/前測\(第 1 次\)/.test(html), '要印出前測／後測的勾選欄');
+    assert(/本次前五題總分：5 分/.test(html), '要帶出 BSRS-5 的總分');
+    assert(html.includes('附表一測試'), '要帶出個案姓名');
+
+    // 後測那張帶的是後測那一份（總分 0），不會抓到前測
+    const post = await admin.ok('GET', `/api/clients/${c.id}/scale-form/print?stage=post`);
+    assert(/本次前五題總分：0 分/.test(post), '後測應帶後測那一份的分數');
+  });
+  await test('指派量表時標的前後測，個案在專區填完會自動帶上', async () => {
+    const c = await admin.ok('POST', '/api/clients',
+      { name: '指派前測測試', phone: '0922777002', portal_enabled: 1 });
+    const task = await admin.ok('POST', '/api/assessment-tasks',
+      { client_id: c.id, scale: 'WHO5', stage: 'post' });
+    const portal = session();
+    assert((await portal.ok('POST', '/api/portal/login',
+      { phone: '0922777002', password: '777002' })).ok, '個案端應登得進去');
+    await portal.ok('POST', '/api/portal/assessments',
+      { scale: 'WHO5', answers: [4, 4, 4, 4, 4], task_id: task.id });
+    const rows = await admin.ok('GET', `/api/assessments?client_id=${c.id}`);
+    equal(rows[0].stage, 'post', '個案自填的那份要跟著任務標成後測');
+    equal(rows[0].filled_by, 'client', '仍要記得是個案自填的');
+  });
+  await test('同意書列印帶出姓名、身分證字號與地址', async () => {
+    const c = await admin.ok('POST', '/api/clients',
+      { name: '同意書個資測試', phone: '0922777003', id_no: 'B223456789',
+        address: '臺中市北區測試街 9 號' });
+    const t = (await admin.ok('GET', '/api/consent-templates'))[0];
+    const blank = await admin.ok('GET', `/api/consent-templates/${t.key}/print?client_id=${c.id}`);
+    assert(blank.includes('同意書個資測試'), '空白版帶個案時要印出姓名');
+    assert(blank.includes('B223456789'), '要印出身分證統一編號');
+    assert(blank.includes('臺中市北區測試街 9 號'), '要印出地址');
+
+    await admin.ok('POST', `/api/clients/${c.id}/consents`,
+      { key: t.key, signer_name: '同意書個資測試', signer_role: 'self', agreed: 1 });
+    const signed = (await admin.ok('GET', `/api/clients/${c.id}`)).consents[0];
+    const html = await admin.ok('GET', `/api/consents/${signed.id}/print`);
+    assert(html.includes('B223456789'), '已簽版也要印出身分證統一編號');
+    assert(/max-width:\s*100%/.test(html), '簽名圖要限寬，否則長簽名會超出格子');
+  });
+
   section('報酬：沒選方案的晤談與團體收入');
   await test('沒選方案的已完成晤談會被列出來，且可事後補指定並重算報酬', async () => {
     const month = ymd(new Date()).slice(0, 7);

@@ -2,6 +2,7 @@ const express = require('express');
 const { db, audit, today } = require('../db');
 const { requireStaff } = require('../auth');
 const { SCALE_KEYS, score, publicScales } = require('../scales');
+const { scaleFormHtml } = require('../scale-form');
 
 const router = express.Router();
 
@@ -29,15 +30,16 @@ router.get('/assessments/:id', requireStaff('assessments'), (req, res) => {
 
 // 建立填答結果（櫃檯或心理師代填；個案自填走 portal.js）
 router.post('/assessments', requireStaff('assessments'), (req, res) => {
-  const { client_id, scale, answers, date, note = '' } = req.body || {};
+  const { client_id, scale, answers, date, note = '', stage = '' } = req.body || {};
   const c = db.prepare('SELECT * FROM clients WHERE id = ?').get(Number(client_id) || 0);
   if (!c) return res.status(400).json({ error: '請選擇個案' });
   if (!SCALE_KEYS.includes(scale)) return res.status(400).json({ error: '未知的量表' });
   let s;
   try { s = score(scale, answers); } catch (e) { return res.status(400).json({ error: e.message }); }
-  const info = db.prepare(`INSERT INTO assessments (client_id, scale, date, answers, total, severity, alert, filled_by, note)
-    VALUES (?,?,?,?,?,?,?, 'staff', ?)`).run(
-    c.id, scale, date || today(), JSON.stringify(answers), s.total, s.severity, s.alert, note);
+  const info = db.prepare(`INSERT INTO assessments (client_id, scale, date, answers, total, severity, alert, filled_by, note, stage)
+    VALUES (?,?,?,?,?,?,?, 'staff', ?, ?)`).run(
+    c.id, scale, date || today(), JSON.stringify(answers), s.total, s.severity, s.alert, note,
+    ['pre', 'post'].includes(stage) ? stage : '');
   // 命中危險題即拉高風險等級，交由危機模組追蹤
   if (s.alert) db.prepare("UPDATE clients SET risk_level = 'high' WHERE id = ?").run(c.id);
   audit('staff', req.user.id, req.user.name, '登錄量表結果', c.code, { scale, total: s.total });
@@ -54,8 +56,10 @@ router.put('/assessments/:id', requireStaff('assessments'), (req, res) => {
   if (b.answers !== undefined) {
     return res.status(400).json({ error: '作答內容不可修改，請刪除後重新登錄' });
   }
-  db.prepare('UPDATE assessments SET date = ?, note = ? WHERE id = ?')
-    .run(b.date || a.date, b.note === undefined ? a.note : String(b.note), a.id);
+  // 前測／後測是事後才知道要拿去核銷的，允許補標（不影響作答與分數）
+  const stage = b.stage === undefined ? a.stage : (['pre', 'post', ''].includes(b.stage) ? b.stage : a.stage);
+  db.prepare('UPDATE assessments SET date = ?, note = ?, stage = ? WHERE id = ?')
+    .run(b.date || a.date, b.note === undefined ? a.note : String(b.note), stage, a.id);
   audit('staff', req.user.id, req.user.name, '修改量表紀錄', String(a.client_id), { id: a.id, scale: a.scale });
   res.json({ ok: true });
 });
@@ -69,6 +73,35 @@ router.delete('/assessments/:id', requireStaff('assessments'), (req, res) => {
 });
 
 // 同一量表的分數趨勢（處遇成效佐證）
+// 核銷用的「附表1」：BSRS-5 與 WHO-5 印在同一張，勾前測／後測。
+// 兩份量表各自獨立填寫，這裡依 stage 把同一組的兩份湊起來；沒有的那一份就印空白格。
+// 回 HTML 而不是 PDF 檔：瀏覽器列印時選「另存為 PDF」即可，與同意書、報酬單同一套做法。
+router.get('/clients/:id/scale-form/print', requireStaff('assessments'), (req, res) => {
+  const c = db.prepare('SELECT id, code, name FROM clients WHERE id = ?').get(req.params.id);
+  if (!c) return res.status(404).send('找不到此個案');
+  const stage = ['pre', 'post'].includes(String(req.query.stage)) ? String(req.query.stage) : '';
+  const pick = scale => {
+    const row = stage
+      ? db.prepare(`SELECT * FROM assessments WHERE client_id = ? AND scale = ? AND stage = ?
+          ORDER BY date DESC, id DESC LIMIT 1`).get(c.id, scale, stage)
+      // 沒指定前後測時就印最近一次，櫃檯臨時要列印不必先去標記
+      : db.prepare(`SELECT * FROM assessments WHERE client_id = ? AND scale = ?
+          ORDER BY date DESC, id DESC LIMIT 1`).get(c.id, scale);
+    if (!row) return null;
+    return { ...row, answers: JSON.parse(row.answers || '[]') };
+  };
+  const forWord = req.query.format === 'doc';
+  const html = scaleFormHtml({ client: c, bsrs: pick('BSRS5'), who: pick('WHO5'), stage, forWord });
+  audit('staff', req.user.id, req.user.name, '列印量表附表1', c.code, { stage });
+  if (forWord) {
+    res.setHeader('Content-Type', 'application/msword; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="scale_form_${c.code || c.id}.doc"`);
+  } else {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  }
+  res.send(html);
+});
+
 router.get('/clients/:id/assessment-trend', requireStaff('assessments'), (req, res) => {
   const rows = db.prepare('SELECT id, scale, date, total, severity, alert, filled_by FROM assessments WHERE client_id = ? ORDER BY date').all(req.params.id);
   const out = {};
@@ -90,15 +123,15 @@ router.get('/assessment-tasks', requireStaff('assessments'), (req, res) => {
 });
 
 router.post('/assessment-tasks', requireStaff('assessments'), (req, res) => {
-  const { client_id, scale, due_date = '' } = req.body || {};
+  const { client_id, scale, due_date = '', stage = '' } = req.body || {};
   const c = db.prepare('SELECT * FROM clients WHERE id = ?').get(Number(client_id) || 0);
   if (!c) return res.status(400).json({ error: '請選擇個案' });
   if (!SCALE_KEYS.includes(scale)) return res.status(400).json({ error: '未知的量表' });
   if (db.prepare('SELECT 1 FROM assessment_tasks WHERE client_id = ? AND scale = ? AND done_id IS NULL').get(c.id, scale)) {
     return res.status(400).json({ error: '此個案已有相同量表的待填任務' });
   }
-  const info = db.prepare('INSERT INTO assessment_tasks (client_id, scale, assigned_by, due_date) VALUES (?,?,?,?)')
-    .run(c.id, scale, req.user.id, due_date);
+  const info = db.prepare('INSERT INTO assessment_tasks (client_id, scale, assigned_by, due_date, stage) VALUES (?,?,?,?,?)')
+    .run(c.id, scale, req.user.id, due_date, ['pre', 'post'].includes(stage) ? stage : '');
   audit('staff', req.user.id, req.user.name, '指派量表', c.code, { scale });
   res.json({ id: info.lastInsertRowid });
 });

@@ -914,7 +914,12 @@ App.page('client', {
           GET(`/clients/${c.id}/assessment-trend`),
           GET('/scales').catch(() => ({}))
         ]);
-        body.innerHTML = `<div class="toolbar"><div class="spacer"></div>
+        body.innerHTML = `<div class="toolbar">
+            <span style="font-size:12.5px;color:var(--muted)">核銷附表1（BSRS-5＋WHO-5 同一張）：</span>
+            <button class="btn tiny secondary" data-form="pre">前測</button>
+            <button class="btn tiny secondary" data-form="post">後測</button>
+            <button class="btn tiny secondary" data-form="">最近一次</button>
+            <div class="spacer"></div>
             <button class="btn small secondary" id="assign">指派量表</button>
             <button class="btn small" id="fill">代填量表</button></div>
           ${Object.keys(trend).length ? Object.entries(trend).map(([scale, rows]) => `<div class="card">
@@ -922,9 +927,10 @@ App.page('client', {
             ${UI.trendChart(rows, (scaleDefs[scale] && scaleDefs[scale].cuts) || [])}
             ${rows.length > 1 ? `<div style="font-size:12.5px;color:var(--muted);margin:2px 0 10px">
               虛線為判讀切分點；紅點表示命中危險題。趨勢僅供療效參考，仍須併同臨床評估。</div>` : ''}
-            ${UI.table(['日期', '總分', '判讀', '填寫者', ''], rows.slice().reverse().map(r => `<tr>
+            ${UI.table(['日期', '總分', '判讀', '前／後測', '填寫者', ''], rows.slice().reverse().map(r => `<tr>
               <td>${r.date}</td><td><strong>${r.total}</strong></td>
               <td>${r.alert ? UI.tag(r.severity, 'danger') : UI.esc(r.severity)}</td>
+              <td>${r.stage === 'pre' ? UI.tag('前測', 'ok') : r.stage === 'post' ? UI.tag('後測', 'ok') : ''}</td>
               <td>${r.filled_by === 'client' ? '個案自填' : '所內登錄'}</td>
               <td><button class="btn tiny secondary" data-ea="${r.id}">修改</button>
                 <button class="btn tiny danger" data-da="${r.id}">刪除</button></td></tr>`))}
@@ -934,6 +940,10 @@ App.page('client', {
               ${Math.abs(rows[rows.length - 1].total - rows[0].total)} 分）</div>` : ''}
           </div>`).join('') : '<div class="empty">尚無量表紀錄</div>'}`;
         body.querySelector('#fill').onclick = () => scaleFillDialog(c.id, () => tabsRefresh('assessments'));
+        // 核銷附表1：開新分頁顯示，列印時選「另存為 PDF」即可存檔
+        body.querySelectorAll('[data-form]').forEach(b => {
+          b.onclick = () => window.open(`/api/clients/${c.id}/scale-form/print?stage=${b.dataset.form}`, '_blank');
+        });
         // 日期打錯或要補一句說明時直接改；作答內容不開放修改（改答案分數就對不上，誤填請刪除重登）
         body.querySelectorAll('[data-ea]').forEach(b => {
           b.onclick = async () => {
@@ -942,8 +952,11 @@ App.page('client', {
               title: `修改量表紀錄　${r.scale}　${r.total} 分`,
               body: `<div class="form-grid">
                 ${UI.input('date', '施測日期', { type: 'date', value: r.date })}
+                ${UI.select('stage', '前測／後測', [['', '一般追蹤'], ['pre', '前測（第 1 次）'], ['post', '後測（最後 1 次）']],
+    { value: r.stage || '' })}
                 ${UI.textarea('note', '備註', { value: r.note || '', rows: 3 })}
                 <div class="form-row full" style="font-size:12.5px;color:var(--muted)">
+                  標了前測／後測的那一份，列印核銷附表1 時就會自動帶進去。<br>
                   作答內容與分數不可修改；若是填錯人或填錯量表，請刪除後重新登錄。</div>
               </div>`,
               onSubmit: async e => {
@@ -966,8 +979,13 @@ App.page('client', {
           title: '指派量表給個案填寫',
           body: `<div class="form-grid">
             ${UI.select('scale', '量表', Object.entries(SCALE_NAMES))}
-            ${UI.input('due_date', '填寫期限', { type: 'date', value: UI.addDays(UI.today(), 7) })}</div>
-            <div style="font-size:12.5px;color:var(--muted);margin-top:10px">個案登入個案專區後會看到待填提醒。</div>`,
+            ${UI.input('due_date', '填寫期限', { type: 'date', value: UI.addDays(UI.today(), 7) })}
+            ${UI.select('stage', '前測／後測', [['', '一般追蹤'], ['pre', '前測（第 1 次）'], ['post', '後測（最後 1 次）']],
+    { full: true })}</div>
+            <div style="font-size:12.5px;color:var(--muted);margin-top:10px">
+              個案登入個案專區後會看到待填提醒。<br>
+              這裡選了前測或後測，個案填完就自動標上，核銷列印附表1 時會直接帶進去 ——
+              不必讓個案自己判斷這是第幾次。</div>`,
           onSubmit: async e => { await POST('/assessment-tasks', { ...UI.formData(e), client_id: c.id }); UI.toast('已指派'); }
         });
       }
@@ -1185,7 +1203,8 @@ App.page('client', {
           });
         });
         body.querySelectorAll('[data-bp]').forEach(b => {
-          b.onclick = () => window.open(`/api/consent-templates/${b.dataset.bp}/print`, '_blank');
+          // 從個案頁印空白版時帶上個案，基本資料欄會直接印好，不必手寫
+          b.onclick = () => window.open(`/api/consent-templates/${b.dataset.bp}/print?client_id=${c.id}`, '_blank');
         });
         body.querySelectorAll('[data-cp]').forEach(b => {
           b.onclick = () => window.open(`/api/consents/${b.dataset.cp}/print`, '_blank');

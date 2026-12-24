@@ -672,6 +672,20 @@ function consentDocHtml(opts) {
     <div class="body">${esc(opts.body)}</div>
     <div class="foot">
       ${org.address ? `<div class="org-info">${esc(org.address)}${org.phone ? `　電話 ${esc(org.phone)}` : ''}</div>` : ''}
+      ${opts.subjectInfo ? `<div class="subject">
+        <div class="si-title">受服務者基本資料</div>
+        <div class="si-grid">
+          <div><span>姓名</span>${esc(opts.subjectInfo.name)}</div>
+          <div><span>個案編號</span>${esc(opts.subjectInfo.code)}</div>
+          <div><span>身分證統一編號</span>${esc(opts.subjectInfo.id_no)}</div>
+          <div><span>出生日期</span>${esc(opts.subjectInfo.birth_date)}</div>
+          <div class="full"><span>地址</span>${esc(opts.subjectInfo.address)}</div>
+          <div><span>聯絡電話</span>${esc(opts.subjectInfo.phone)}</div>
+          ${opts.subjectInfo.guardian_name
+    ? `<div><span>法定代理人</span>${esc(opts.subjectInfo.guardian_name)}
+        ${opts.subjectInfo.guardian_phone ? `（${esc(opts.subjectInfo.guardian_phone)}）` : ''}</div>` : ''}
+        </div>
+      </div>` : ''}
       ${signed ? `<div class="signed">
         <div>簽署人：${esc(signed.signer_name)}（${signed.signer_role === 'guardian' ? '法定代理人' : '本人'}）
           ${signed.agreed ? '' : '　<strong>【不同意】</strong>'}</div>
@@ -708,7 +722,14 @@ function consentDocHtml(opts) {
   .lines { white-space: pre-wrap; }
   .lines div { margin-bottom: 16px; }
   .signed { border: 1px solid #c9d6d6; padding: 10px 12px; border-radius: 6px; }
-  .sig { height: 90px; margin-top: 6px; }
+  /* 受服務者基本資料：原本要另外手寫，個資都在系統裡就直接帶出來 */
+  .subject { border: 1px solid #c9d6d6; border-radius: 6px; padding: 8px 12px; margin-bottom: 12px; }
+  .si-title { font-size: 12px; color: #667; margin-bottom: 4px; }
+  .si-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 18px; font-size: 13px; }
+  .si-grid .full { grid-column: 1 / -1; }
+  .si-grid span { color: #667; margin-right: 6px; }
+  /* 只設高度時，寬的簽名會撐出方框甚至超出頁緣；限寬並讓高度自適應 */
+  .sig { max-height: 90px; max-width: 100%; height: auto; margin-top: 6px; }
   .tag { margin-top: 14px; text-align: right; color: #667; font-size: 12px; }
   .bar { margin-bottom: 12px; }
   @media print { .bar { display: none; } }
@@ -717,6 +738,16 @@ function consentDocHtml(opts) {
 ${copies.join('\n')}
 ${opts.forWord ? '' : '<script>if (location.hash !== \'#noprint\') setTimeout(() => window.print(), 300);<\/script>'}
 </body></html>`;
+}
+
+// 同意書上要印的個案基本資料。空值一律給空字串，版面才不會跑出 undefined。
+function subjectInfoOf(c) {
+  if (!c) return null;
+  return {
+    name: c.name || '', code: c.code || '', id_no: c.id_no || '',
+    birth_date: c.birth_date || '', address: c.address || '', phone: c.phone || '',
+    guardian_name: c.guardian_name || '', guardian_phone: c.guardian_phone || ''
+  };
 }
 
 function sendDoc(res, html, forWord, filename) {
@@ -738,9 +769,15 @@ router.get('/consent-templates/:key/print', requireStaff('consents'), (req, res)
   const org = getSetting('center_name', '本所');
   // 聯別名稱可逐份自訂（如公部門方案寫成「存根聯、收執聯」）
   const labels = String(t.copy_labels || '').split(/[,，]/).map(x => x.trim()).filter(Boolean);
+  // 指定個案時，空白版也把基本資料印上去 —— 當場要簽的那一份不必再手寫一次姓名地址
+  const c = req.query.client_id
+    ? db.prepare(`SELECT code, name, id_no, birth_date, address, phone,
+        guardian_name, guardian_phone FROM clients WHERE id = ?`).get(Number(req.query.client_id))
+    : null;
   audit('staff', req.user.id, req.user.name, forWord ? '匯出同意書空白版（Word）' : '列印同意書空白版', t.title);
   sendDoc(res, consentDocHtml({
     title: t.title, body: t.body, forWord, signBlock: t.sign_block || '',
+    subject: c ? c.name : '', subjectInfo: subjectInfoOf(c),
     copies: labels.length ? (two ? labels : labels.slice(0, 1))
       : (two ? ['個案留存聯', `${org}留存聯`] : ['個案留存聯'])
   }), forWord, `consent_${t.key}`);
@@ -750,12 +787,15 @@ router.get('/consent-templates/:key/print', requireStaff('consents'), (req, res)
 router.get('/consents/:id/print', requireStaff('consents'), (req, res) => {
   const row = db.prepare('SELECT * FROM consents WHERE id = ?').get(req.params.id);
   if (!row) return res.status(404).send('找不到此簽署紀錄');
-  const c = db.prepare('SELECT code, name FROM clients WHERE id = ?').get(row.client_id) || {};
+  // 個資都在系統裡，印出來就帶上去 —— 原本姓名、身分證字號、地址都要再手寫一次
+  const c = db.prepare(`SELECT code, name, id_no, birth_date, address, phone,
+      guardian_name, guardian_phone FROM clients WHERE id = ?`).get(row.client_id) || {};
   const forWord = req.query.format === 'doc';
   audit('staff', req.user.id, req.user.name, forWord ? '匯出已簽同意書（Word）' : '列印已簽同意書',
     `${c.code || ''}/${row.key}`);
   sendDoc(res, consentDocHtml({
-    title: row.title, body: row.body, signed: row, subject: c.name || '', forWord, copies: []
+    title: row.title, body: row.body, signed: row, subject: c.name || '', forWord, copies: [],
+    subjectInfo: subjectInfoOf(c)
   }), forWord, `consent_${row.key}_${c.code || row.client_id}`);
 });
 

@@ -272,6 +272,17 @@ ensureColumns('intakes', {
   plan_id: 'INTEGER REFERENCES service_plans(id)',
   booking_request_id: 'INTEGER REFERENCES booking_requests(id)'
 });
+// 補助方案核銷要附「附表1」，上面要勾前測（第 1 次）或後測（最後 1 次）。
+// 同一份量表一個案可能填很多次，光看日期分不出哪兩次是拿去核銷的那一組。
+ensureColumns('assessments', {
+  stage: "TEXT NOT NULL DEFAULT ''"      // '' 一般追蹤／pre 前測／post 後測
+});
+// 指派量表時就決定這次算前測還是後測，個案在專區填完自動帶上 ——
+// 要個案自己判斷「這是第幾次」只會填錯，核銷那組就湊不起來。
+ensureColumns('assessment_tasks', {
+  stage: "TEXT NOT NULL DEFAULT ''"
+});
+
 ensureColumns('group_sessions', {
   reminded_at: "TEXT NOT NULL DEFAULT ''"
 });

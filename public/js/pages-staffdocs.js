@@ -202,7 +202,7 @@ App.page('my-payout', {
       ${d.confirm_status === 'confirmed' ? `<div class="card"><h3>已確認</h3>
         <div style="font-size:14px">確認時間：${UI.esc(d.confirmed_at)}</div>
         ${d.sign_image ? `<img src="${UI.esc(d.sign_image)}" alt="我的簽名"
-          style="height:70px;margin-top:8px;background:#fff;border:1px solid var(--border);border-radius:8px">` : ''}
+          style="max-height:70px;max-width:100%;margin-top:8px;background:#fff;border:1px solid var(--border);border-radius:8px">` : ''}
         <div style="font-size:12.5px;color:var(--muted);margin-top:8px">
           這個簽名會印在該月的勞務報酬單上。如需更正請洽行政重新送出。</div></div>`
     : d.confirm_status === 'disputed' ? `<div class="card"><h3>已回報疑義</h3>

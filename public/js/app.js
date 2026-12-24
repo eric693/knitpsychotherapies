@@ -334,7 +334,7 @@ const App = {
         ${cur.signature ? `<div style="margin-bottom:10px">
           <div style="font-size:12.5px;color:var(--muted);margin-bottom:4px">目前存檔的簽名</div>
           <img src="${UI.esc(cur.signature)}" alt="目前的簽名"
-            style="height:64px;background:#fff;border:1px solid var(--border);border-radius:8px"></div>` : ''}
+            style="max-height:64px;max-width:100%;background:#fff;border:1px solid var(--border);border-radius:8px"></div>` : ''}
         <canvas id="sig" style="width:100%;height:170px;background:#fff;border:1px dashed var(--border);
           border-radius:10px;touch-action:none"></canvas>
         <div class="toolbar" style="margin-top:10px">

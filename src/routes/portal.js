@@ -507,10 +507,16 @@ router.post('/assessments', requireClient, (req, res) => {
   if (!SCALE_KEYS.includes(scale)) return res.status(400).json({ error: '未知的量表' });
   let s;
   try { s = score(scale, answers); } catch (e) { return res.status(400).json({ error: e.message }); }
+  // 前測／後測由所方在指派時決定，個案填完自動帶上；自行填寫（沒有任務）就是一般追蹤
+  const task = task_id
+    ? db.prepare('SELECT stage FROM assessment_tasks WHERE id = ? AND client_id = ?')
+      .get(Number(task_id), req.client.id)
+    : null;
   const tx = db.transaction(() => {
-    const info = db.prepare(`INSERT INTO assessments (client_id, scale, date, answers, total, severity, alert, filled_by)
-      VALUES (?,?,?,?,?,?,?, 'client')`).run(
-      req.client.id, scale, today(), JSON.stringify(answers), s.total, s.severity, s.alert);
+    const info = db.prepare(`INSERT INTO assessments (client_id, scale, date, answers, total, severity, alert, filled_by, stage)
+      VALUES (?,?,?,?,?,?,?, 'client', ?)`).run(
+      req.client.id, scale, today(), JSON.stringify(answers), s.total, s.severity, s.alert,
+      (task && task.stage) || '');
     if (task_id) db.prepare('UPDATE assessment_tasks SET done_id = ? WHERE id = ? AND client_id = ?')
       .run(info.lastInsertRowid, Number(task_id), req.client.id);
     if (s.alert) db.prepare("UPDATE clients SET risk_level = 'high' WHERE id = ?").run(req.client.id);

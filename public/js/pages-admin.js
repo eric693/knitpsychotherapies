@@ -30,6 +30,10 @@ async function scaleFillDialog(clientId, onDone) {
         ${clients ? UI.select('client_id', '個案', clients, { full: true }) : ''}
         ${UI.select('scale', '量表', Object.entries(scales).map(([k, v]) => [k, v.name]))}
         ${UI.input('date', '施測日期', { type: 'date', value: UI.today() })}
+        ${UI.select('stage', '前測／後測', [['', '一般追蹤'], ['pre', '前測（第 1 次）'], ['post', '後測（最後 1 次）']])}
+        <div class="form-row full" style="font-size:12.5px;color:var(--muted);margin-top:-4px">
+          補助方案核銷要附「附表1」，上面要勾前測或後測。標了的那一份，
+          列印附表1 時就會自動帶進去；一般療效追蹤留「一般追蹤」即可。</div>
       </div>
       <div id="items" style="margin-top:14px"></div>`,
     onOpen: el => {
@@ -41,7 +45,7 @@ async function scaleFillDialog(clientId, onDone) {
       const d = UI.formData(el);
       const answers = [...el.querySelectorAll('.ans')].map(s => Number(s.value));
       const r = await POST('/assessments', {
-        client_id: clientId || d.client_id, scale: d.scale, date: d.date, answers
+        client_id: clientId || d.client_id, scale: d.scale, date: d.date, stage: d.stage, answers
       });
       UI.toast(`總分 ${r.total}（${r.severity}）`);
       if (r.alert) {

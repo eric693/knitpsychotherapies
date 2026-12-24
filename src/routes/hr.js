@@ -604,7 +604,7 @@ function slipHtml(u, rows, opts) {
   <tr><th>付款方式</th><td colspan="3">■ 匯款　　銀行：${esc(u.bank_name)}　　帳號：${esc(u.bank_account)}　　戶名：${esc(u.bank_holder || u.name)}</td></tr>
 </table>
 <div class="sign">上述資料經本人確認無誤，領款人：${opts.sign
-    ? `<img src="${opts.sign}" alt="領款人簽名" style="height:52px;vertical-align:middle">`
+    ? `<img src="${opts.sign}" alt="領款人簽名" style="max-height:52px;max-width:100%;vertical-align:middle">`
       + `<br><span style="font-size:12px;color:#667">（本人於個案管理系統線上簽名確認　${esc(opts.signed_at)}）</span>`
     : '______________________（簽名）'}
   <br>經手人：${esc(opts.handler)}</div>
