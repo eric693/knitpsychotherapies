@@ -3810,6 +3810,58 @@ function startServer() {
     await admin.fails('POST', '/api/report-snapshots', { month: '亂填' }, '請指定月份');
   });
 
+  section('刪除已通知過的預約要先擋下來');
+  await test('改期通知送出後再刪除，會先擋下並說明個案被告知的時間', async () => {
+    await admin.ok('PUT', '/api/line/settings',
+      { line_channel_secret: 'smoke-secret', line_channel_token: 'smoke-token' });
+    const c = await admin.ok('POST', '/api/clients', { name: '刪除警示測試', phone: '0955222001' });
+    const code = await admin.ok('POST', '/api/line/bind-code', { client_id: c.id });
+    const body = JSON.stringify({ events: [{ type: 'message', replyToken: 'rd1',
+      source: { userId: 'Udelete-warn' }, message: { type: 'text', text: code.code } }] });
+    const sig = require('crypto').createHmac('sha256', 'smoke-secret').update(body).digest('base64');
+    await fetch(BASE + '/api/line/webhook', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-line-signature': sig }, body });
+
+    const day = addDays(ymd(new Date()), 15);
+    const a = await admin.ok('POST', '/api/appointments',
+      { client_id: c.id, counselor_id: 2, date: day, start_time: '13:00' });
+    // 改期 → 個案收到「時間已更動」
+    const moved = addDays(ymd(new Date()), 22);
+    await admin.ok('PUT', `/api/appointments/${a.id}`, { date: moved, start_time: '13:00' });
+    const recent = (await admin.ok('GET', '/api/line/status')).recent;
+    const note = recent.find(n => n.kind === 'rescheduled' && n.appointment_id === a.id);
+    assert(note, '改期應留下「時間已更動」的通知紀錄');
+    // 測試環境推不到真的 LINE，狀態會是失敗；標成「已人工處理」等同櫃檯另行通知個案
+    if (note.status !== 'sent') await admin.ok('POST', `/api/notifications/${note.id}/resolve`, {});
+
+    // 直接刪除要被擋下，而且要講清楚個案以為是哪一天
+    const blocked = await admin.fails('DELETE', `/api/appointments/${a.id}`, undefined, '個案目前以為');
+    assert(blocked.need_confirm, '要標示成需要再確認，而不是單純失敗');
+    assert(String(blocked.error).includes(moved), `錯誤訊息要寫出個案被告知的日期：${blocked.error}`);
+    assert((await admin.ok('GET', `/api/appointments?from=${moved}&to=${moved}`))
+      .some(x => x.id === a.id), '擋下來的時候不可以已經把資料刪掉');
+
+    // 明確確認後才真的刪
+    await admin.ok('DELETE', `/api/appointments/${a.id}?confirm=1`);
+    assert(!(await admin.ok('GET', `/api/appointments?from=${moved}&to=${moved}`))
+      .some(x => x.id === a.id), '確認後應真的刪除');
+    // 歷程仍留著，並記下刪除時個案已被通知
+    const det = await admin.ok('GET', `/api/clients/${c.id}`);
+    const gone = (det.deleted_appointments || []).find(x => x.appointment_id === a.id);
+    assert(gone, '刪掉的場次仍要留在晤談歷程');
+    assert(/已被通知/.test(gone.note || ''), `歷程要記下刪除時個案已被通知：${gone.note}`);
+    await admin.ok('PUT', '/api/line/settings', { line_channel_token: '', line_channel_secret: '' });
+  });
+  await test('沒通知過個案的預約照常直接刪除', async () => {
+    const c = await admin.ok('POST', '/api/clients', { name: '未通知刪除測試', phone: '0955222002' });
+    const day = addDays(ymd(new Date()), 16);
+    const a = await admin.ok('POST', '/api/appointments',
+      { client_id: c.id, counselor_id: 2, date: day, start_time: '13:00' });
+    await admin.ok('DELETE', `/api/appointments/${a.id}`);
+    assert(!(await admin.ok('GET', `/api/appointments?from=${day}&to=${day}`)).some(x => x.id === a.id),
+      '沒綁 LINE、沒送過通知的就不必多問一次');
+  });
+
   section('艾瑞克 1218 回饋：量表前後測列印、同意書帶個資');
   await test('量表可標前測／後測，附表1 把 BSRS-5 與 WHO-5 印在同一張', async () => {
     const c = await admin.ok('POST', '/api/clients',

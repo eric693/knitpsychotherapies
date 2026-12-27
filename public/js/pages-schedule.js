@@ -551,7 +551,17 @@ App.page('schedule', {
             body.querySelector('#del').onclick = async () => {
               if (!await UI.confirm('確定刪除此預約？')) return;
               try {
-                const r = await DEL(`/appointments/${a.id}`);
+                let r;
+                try {
+                  r = await DEL(`/appointments/${a.id}`);
+                } catch (e) {
+                  // 已通知過個案時後端會先擋下來，把個案被告知的時間講清楚再問一次。
+                  // 改期是同一筆往後移，不會另外長出一筆「舊的」可以刪 —— 這一步就是在擋那個誤會。
+                  if (!/個案目前以為/.test(e.message)) throw e;
+                  if (!await UI.confirm(`${e.message}\n\n仍要刪除嗎？若個案其實不來了，`
+                    + '建議改用「狀態異動 → 已取消」，個案端與歷程都看得到，也才不會有人白跑一趟。')) return;
+                  r = await DEL(`/appointments/${a.id}?confirm=1`);
+                }
                 close();
                 App.go('schedule/' + start);
                 if (r && r.opening && r.opening.candidates && r.opening.candidates.length) {

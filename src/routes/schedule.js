@@ -515,11 +515,35 @@ router.delete('/appointments/:id', requireStaff('schedule'), (req, res) => {
   if (db.prepare('SELECT 1 FROM session_notes WHERE appointment_id = ?').get(a.id)) {
     return res.status(400).json({ error: '此預約已有晤談紀錄，不可刪除' });
   }
+  // 已經通知過個案的預約，刪掉就是「個案以為有約、系統上卻沒有」。
+  // 實際發生過：櫃檯改期後 32 秒就把那筆刪掉（多半以為改期會另外長出一筆新的，
+  // 所以回頭刪「舊的」——但改期是同一筆移動，刪掉的就是正本），
+  // 個案收到「時間已更動」卻在排程上消失，當天人就白跑一趟。
+  // 送過通知的一律要再確認一次，確認時明白寫出個案被告知的是哪一天幾點。
+  // 「已人工處理」代表櫃檯用電話或其他方式通知過了，個案一樣知道這個時間，所以也算。
+  // 送失敗且沒人處理的不算 —— 個案根本沒收到，刪掉不會有人白跑。
+  const told = db.prepare(`SELECT kind, created_at, status, resolved FROM notifications
+    WHERE appointment_id = ? AND (status = 'sent' OR resolved = 1)
+      AND kind IN ('booking_confirm','reminder','rescheduled','booked')
+    ORDER BY id DESC LIMIT 1`).get(a.id);
+  if (told && !['1', 'true', 'yes'].includes(String(req.query.confirm || req.body && req.body.confirm))) {
+    const what = { booking_confirm: '預約已成立', booked: '預約已成立',
+      reminder: '晤談提醒', rescheduled: '時間已更動' }[told.kind] || '通知';
+    return res.status(409).json({
+      error: `這筆已經通知過個案（${what}，${String(told.created_at).slice(0, 16)}`
+        + `${told.status === 'sent' ? '' : '，已人工處理'}），`
+        + `個案目前以為 ${a.date} ${a.start_time} 有約。刪除後系統上就不存在，但個案不會知道。`,
+      need_confirm: true, notified_kind: told.kind, notified_at: told.created_at,
+      date: a.date, start_time: a.start_time
+    });
+  }
   // 刪除前先記：刪掉之後就查不到是誰的、原本約在幾點
   logApptEvent({ appointment_id: a.id, client_id: a.client_id, counselor_id: a.counselor_id, kind: 'deleted',
-    date: a.date, start_time: a.start_time, actor_type: 'staff', actor_name: req.user.name, via: '櫃檯' });
+    date: a.date, start_time: a.start_time, actor_type: 'staff', actor_name: req.user.name, via: '櫃檯',
+    note: told ? `刪除時個案已被通知（${told.kind}）` : '' });
   db.prepare('DELETE FROM appointments WHERE id = ?').run(a.id);
-  audit('staff', req.user.id, req.user.name, '刪除預約', String(a.id));
+  audit('staff', req.user.id, req.user.name, '刪除預約', String(a.id),
+    { date: a.date, start_time: a.start_time, notified: told ? told.kind : '' });
   const opening = a.date >= today()
     ? { date: a.date, start_time: a.start_time, end_time: a.end_time, counselor_id: a.counselor_id,
       candidates: matchWaitlist(a.counselor_id, a.date, a.start_time) }
