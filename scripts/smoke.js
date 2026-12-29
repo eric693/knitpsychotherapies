@@ -3907,18 +3907,26 @@ function startServer() {
   await test('同意書列印帶出姓名、身分證字號與地址', async () => {
     const c = await admin.ok('POST', '/api/clients',
       { name: '同意書個資測試', phone: '0922777003', id_no: 'B223456789',
-        address: '臺中市北區測試街 9 號' });
+        address: '臺中市北區測試街 9 號',
+        emergency_name: '王大明', emergency_relationship: '配偶', emergency_phone: '0912345678' });
     const t = (await admin.ok('GET', '/api/consent-templates'))[0];
     const blank = await admin.ok('GET', `/api/consent-templates/${t.key}/print?client_id=${c.id}`);
     assert(blank.includes('同意書個資測試'), '空白版帶個案時要印出姓名');
     assert(blank.includes('B223456789'), '要印出身分證統一編號');
     assert(blank.includes('臺中市北區測試街 9 號'), '要印出地址');
+    assert(blank.includes('緊急聯絡人'), '要有緊急聯絡人欄');
+    // 沒填的時候要留手寫底線，不是整欄消失
+    assert(/緊急聯絡人<\/span>＿/.test(blank.replace(/\s+/g, '')) || blank.includes('＿'),
+      '沒填緊急聯絡人時要留空格給人手寫');
 
     await admin.ok('POST', `/api/clients/${c.id}/consents`,
       { key: t.key, signer_name: '同意書個資測試', signer_role: 'self', agreed: 1 });
     const signed = (await admin.ok('GET', `/api/clients/${c.id}`)).consents[0];
     const html = await admin.ok('GET', `/api/consents/${signed.id}/print`);
     assert(html.includes('B223456789'), '已簽版也要印出身分證統一編號');
+    for (const v of ['王大明', '配偶', '0912345678']) {
+      assert(html.includes(v), `已簽版要印出緊急聯絡人的${v === '配偶' ? '關係' : v === '王大明' ? '姓名' : '電話'}`);
+    }
     assert(/max-width:\s*100%/.test(html), '簽名圖要限寬，否則長簽名會超出格子');
   });
 

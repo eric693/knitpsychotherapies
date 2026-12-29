@@ -682,8 +682,14 @@ function consentDocHtml(opts) {
           <div class="full"><span>地址</span>${esc(opts.subjectInfo.address)}</div>
           <div><span>聯絡電話</span>${esc(opts.subjectInfo.phone)}</div>
           ${opts.subjectInfo.guardian_name
-    ? `<div><span>法定代理人</span>${esc(opts.subjectInfo.guardian_name)}
-        ${opts.subjectInfo.guardian_phone ? `（${esc(opts.subjectInfo.guardian_phone)}）` : ''}</div>` : ''}
+    ? `<div class="full"><span>法定代理人</span>${esc(opts.subjectInfo.guardian_name)}
+        ${opts.subjectInfo.guardian_relationship ? `（${esc(opts.subjectInfo.guardian_relationship)}）` : ''}
+        ${opts.subjectInfo.guardian_phone ? `　${esc(opts.subjectInfo.guardian_phone)}` : ''}</div>` : ''}
+          ${opts.subjectInfo.emergency_name || opts.subjectInfo.emergency_phone
+    ? `<div class="full"><span>緊急聯絡人</span>${esc(opts.subjectInfo.emergency_name)}
+        ${opts.subjectInfo.emergency_relationship ? `（${esc(opts.subjectInfo.emergency_relationship)}）` : ''}
+        ${opts.subjectInfo.emergency_phone ? `　${esc(opts.subjectInfo.emergency_phone)}` : ''}</div>`
+    : '<div class="full"><span>緊急聯絡人</span>＿＿＿＿＿＿（關係＿＿＿＿）　電話＿＿＿＿＿＿＿＿</div>'}
         </div>
       </div>` : ''}
       ${signed ? `<div class="signed">
@@ -746,7 +752,11 @@ function subjectInfoOf(c) {
   return {
     name: c.name || '', code: c.code || '', id_no: c.id_no || '',
     birth_date: c.birth_date || '', address: c.address || '', phone: c.phone || '',
-    guardian_name: c.guardian_name || '', guardian_phone: c.guardian_phone || ''
+    guardian_name: c.guardian_name || '', guardian_relationship: c.guardian_relationship || '',
+    guardian_phone: c.guardian_phone || '',
+    // 緊急聯絡人：同意書與核銷表都要填，資料就在個案檔裡，不必再手抄一次
+    emergency_name: c.emergency_name || '', emergency_relationship: c.emergency_relationship || '',
+    emergency_phone: c.emergency_phone || ''
   };
 }
 
@@ -772,7 +782,8 @@ router.get('/consent-templates/:key/print', requireStaff('consents'), (req, res)
   // 指定個案時，空白版也把基本資料印上去 —— 當場要簽的那一份不必再手寫一次姓名地址
   const c = req.query.client_id
     ? db.prepare(`SELECT code, name, id_no, birth_date, address, phone,
-        guardian_name, guardian_phone FROM clients WHERE id = ?`).get(Number(req.query.client_id))
+        guardian_name, guardian_relationship, guardian_phone,
+        emergency_name, emergency_relationship, emergency_phone FROM clients WHERE id = ?`).get(Number(req.query.client_id))
     : null;
   audit('staff', req.user.id, req.user.name, forWord ? '匯出同意書空白版（Word）' : '列印同意書空白版', t.title);
   sendDoc(res, consentDocHtml({
@@ -789,7 +800,8 @@ router.get('/consents/:id/print', requireStaff('consents'), (req, res) => {
   if (!row) return res.status(404).send('找不到此簽署紀錄');
   // 個資都在系統裡，印出來就帶上去 —— 原本姓名、身分證字號、地址都要再手寫一次
   const c = db.prepare(`SELECT code, name, id_no, birth_date, address, phone,
-      guardian_name, guardian_phone FROM clients WHERE id = ?`).get(row.client_id) || {};
+      guardian_name, guardian_relationship, guardian_phone,
+      emergency_name, emergency_relationship, emergency_phone FROM clients WHERE id = ?`).get(row.client_id) || {};
   const forWord = req.query.format === 'doc';
   audit('staff', req.user.id, req.user.name, forWord ? '匯出已簽同意書（Word）' : '列印已簽同意書',
     `${c.code || ''}/${row.key}`);
