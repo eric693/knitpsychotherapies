@@ -3810,6 +3810,26 @@ function startServer() {
     await admin.fails('POST', '/api/report-snapshots', { month: '亂填' }, '請指定月份');
   });
 
+  await test('已完成卻沒開收費單、以及方案對不起來的都會被列出來', async () => {
+    const month = ymd(new Date()).slice(0, 7);
+    const plans2 = await admin.ok('GET', '/api/service-plans');
+    const plan = plans2.find(p => p.active && p.fee > 0 && p.subsidy_amount === 0);
+    const c = await admin.ok('POST', '/api/clients', { name: '漏開單測試', phone: '0955333001' });
+    const a = await admin.ok('POST', '/api/appointments',
+      { client_id: c.id, counselor_id: 2, date: ymd(new Date()), start_time: '06:30', plan_id: plan.id });
+    await admin.ok('POST', `/api/appointments/${a.id}/status`, { status: 'done' });
+    const inv = (await admin.ok('GET', `/api/clients/${c.id}`)).invoices
+      .find(i => i.appointment_id === a.id && i.status !== 'void');
+    assert(inv, '完成時應先開出一張收費單');
+
+    // 把收費單作廢 —— 這一場就變成「已完成卻沒有有效收費單」
+    await admin.ok('POST', `/api/invoices/${inv.id}/void`, { reason: '測試' });
+    const inc = await admin.ok('GET', `/api/plan-income?month=${month}`);
+    const miss = (inc.missing_invoice || []).find(x => x.id === a.id);
+    assert(miss, '已完成、應收費卻沒有有效收費單的要被列出來');
+    equal(miss.fee, plan.fee, '要寫出這一場該收多少');
+  });
+
   section('刪除已通知過的預約要先擋下來');
   await test('改期通知送出後再刪除，會先擋下並說明個案被告知的時間', async () => {
     await admin.ok('PUT', '/api/line/settings',
@@ -3987,6 +4007,7 @@ function startServer() {
     const inc = await admin.ok('GET', `/api/plan-income?month=${addDays(ymd(new Date()), 21).slice(0, 7)}`);
     const flagged = (inc.mismatch || []).find(m => m.id === a.id);
     assert(flagged, '金額對不起來的應列入對帳提醒');
+    equal(flagged.plan_name, plan.name, '對帳提醒要寫出預約現在記的方案');
     equal(flagged.amount, 1000, '提醒要寫出已開金額');
     equal(flagged.fee, plan.fee, '也要寫出預約（方案）金額');
     void month;

@@ -529,10 +529,23 @@ App.page('income', {
           <button class="btn" id="recalc"${d.payout_paid ? ' disabled' : ''}>依現行費率重算 ${d.month}</button>
         </div>
       </div>` : ''}
-      ${(d.mismatch || []).length ? `<div class="card" style="border-left:4px solid var(--warn,#b8860b)">
-        <h3>有 ${d.mismatch.length} 筆的收費金額與預約對不起來</h3>
+      ${(d.missing_invoice || []).length ? `<div class="card" style="border-left:4px solid var(--danger)">
+        <h3>有 ${d.missing_invoice.length} 場已完成但沒有收費單</h3>
         <div style="font-size:13px;color:var(--muted);margin-bottom:10px">
-          同一次晤談，收費管理與心理師收支顯示的金額不同，多半是完成後才改方案、
+          晤談已完成、也應該收費，但沒有開出任何收費單（也沒有扣方案包）—— 這筆收入會整個不見。
+          可能是當初手動刪掉了，或完成時金額是 0 後來才改。請到該個案的「費用與方案」補開。</div>
+        ${UI.table(['日期', '時間', '個案', '心理師', '方案', '個案自付', '方案給付'],
+    d.missing_invoice.map(m => `<tr>
+      <td>${m.date}</td><td>${(m.start_time || '').slice(0, 5)}</td>
+      <td>${UI.esc(m.client_code || '')} ${UI.esc(m.client_name || '')}</td>
+      <td>${UI.esc(m.counselor_name || '')}</td>
+      <td>${UI.esc(m.plan_name || '未指定方案')}</td>
+      <td>${UI.fmtMoney(m.fee)}</td><td>${UI.fmtMoney(m.subsidy_amount)}</td></tr>`))}
+      </div>` : ''}
+      ${(d.mismatch || []).length ? `<div class="card" style="border-left:4px solid var(--warn,#b8860b)">
+        <h3>有 ${d.mismatch.length} 筆的收費單與預約對不起來</h3>
+        <div style="font-size:13px;color:var(--muted);margin-bottom:10px">
+          同一次晤談，收費管理與心理師收支顯示的金額或方案不同，多半是完成後才改方案、
           或當初手動調過費用。已收款的收費單系統不會自己改 —— 收據已經給出去了，
           要補收或退費請到收費管理處理。</div>
         ${UI.table(['日期', '個案', '心理師', '收費單品名', '已開金額', '預約金額', '狀態', '收據'],

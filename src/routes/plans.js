@@ -490,7 +490,24 @@ router.get('/plan-income', requireStaff('reports'), (req, res) => {
     LEFT JOIN service_plans p ON p.id = a.plan_id
     LEFT JOIN users u ON u.id = a.counselor_id
     LEFT JOIN clients c ON c.id = a.client_id
-    WHERE substr(a.date,1,7) = ? AND a.fee != i.amount
+    WHERE substr(a.date,1,7) = ?
+      AND (a.fee != i.amount
+        -- 方案對不起來也算：金額剛好一樣時光比金額看不出來，但兩張報表寫的方案不同
+        OR (a.plan_id IS NOT NULL AND (i.plan_id IS NULL OR i.plan_id != a.plan_id)))
+      ${counselorFilter ? 'AND a.counselor_id = ?' : ''}
+    ORDER BY a.date`)
+    .all(...(counselorFilter ? [month, counselorFilter] : [month]));
+
+  // 已完成、應該收費，卻連一張收費單都沒有 —— 這種是漏開單，收入會整筆不見
+  const missingInvoice = db.prepare(`SELECT a.id, a.date, a.start_time, a.fee, a.subsidy_amount,
+      p.name AS plan_name, u.name AS counselor_name, c.code AS client_code, c.name AS client_name
+    FROM appointments a
+    LEFT JOIN service_plans p ON p.id = a.plan_id
+    LEFT JOIN users u ON u.id = a.counselor_id
+    LEFT JOIN clients c ON c.id = a.client_id
+    WHERE substr(a.date,1,7) = ? AND a.status = 'done' AND a.package_id IS NULL
+      AND (a.fee > 0 OR a.subsidy_amount > 0)
+      AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.appointment_id = a.id AND i.status != 'void')
       ${counselorFilter ? 'AND a.counselor_id = ?' : ''}
     ORDER BY a.date`)
     .all(...(counselorFilter ? [month, counselorFilter] : [month]));
@@ -519,7 +536,8 @@ router.get('/plan-income', requireStaff('reports'), (req, res) => {
   // 這個月的報酬單若已經付款，就不該再回頭動數字
   const paidPayout = db.prepare("SELECT COUNT(*) n FROM payouts WHERE month = ? AND status = 'paid'")
     .get(month).n > 0;
-  res.json({ month, rows, total, no_plan: noPlan, mismatch, stale, payout_paid: paidPayout });
+  res.json({ month, rows, total, no_plan: noPlan, mismatch, missing_invoice: missingInvoice,
+    stale, payout_paid: paidPayout });
 });
 
 // 依現行費率重算某個月的報酬。報酬平常鎖定不動，這是刻意的例外：
