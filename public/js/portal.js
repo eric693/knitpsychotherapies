@@ -536,7 +536,9 @@ const Portal = {
           padding:12px;background:#f7f9fa;border-radius:8px">${UI.esc(c.body)}</div>
         <div class="form-grid" style="margin-top:14px">
           ${c.allow_decline ? UI.select('agreed', '我的意願', [[1, '我同意'], [0, '我不同意']], { value: 1, full: true }) : ''}
-          ${UI.input('signer_name', c.minor_only ? '法定代理人姓名' : '簽署人姓名', { full: true })}</div>
+          ${UI.input('signer_name', c.minor_only ? '法定代理人姓名' : '簽署人姓名', { full: true })}
+          ${String(c.extra_fields || '').split(/[,，]/).map(x => x.trim()).filter(Boolean)
+    .map(f => UI.input(`x_${f}`, f, { full: true })).join('')}</div>
         <div class="form-row full" style="margin-top:10px"><label>簽名</label>
           <canvas id="sig" style="border:1px dashed var(--border);border-radius:8px;height:150px;background:#fff;touch-action:none"></canvas>
           <button class="btn tiny secondary" id="clr" type="button" style="align-self:flex-start;margin-top:6px">清除</button></div>`,
@@ -550,9 +552,14 @@ const Portal = {
         if (!d.signer_name) throw new Error('請填寫簽署人姓名');
         const sig = el._pad.dataUrl();
         if (!sig) throw new Error('請完成簽名');
+        // 這份同意書要填、系統沒有的欄位（如國軍的單位與級職）
+        const extra = {};
+        for (const f of String(c.extra_fields || '').split(/[,，]/).map(x => x.trim()).filter(Boolean)) {
+          if (d[`x_${f}`]) extra[f] = d[`x_${f}`];
+        }
         await POST(PAPI('/consents'), {
           key, agreed: d.agreed === undefined ? 1 : Number(d.agreed),
-          signer_name: d.signer_name, signature: sig
+          signer_name: d.signer_name, signature: sig, extra_data: extra
         });
         UI.toast('已完成簽署');
         Portal.me = await GET(PAPI('/me'));

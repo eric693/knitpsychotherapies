@@ -543,12 +543,13 @@ router.get('/consents', requireClient, (req, res) => {
   res.json(templates.map(t => ({
     key: t.key, title: t.title, body: t.body, version: t.version,
     required: t.required, allow_decline: t.allow_decline, minor_only: t.minor_only,
+    extra_fields: t.extra_fields || '',
     signed: signed.find(s => s.key === t.key && s.version === t.version) || null
   })));
 });
 
 router.post('/consents', requireClient, (req, res) => {
-  const { key = '', agreed = 1, signer_name = '', signature = '' } = req.body || {};
+  const { key = '', agreed = 1, signer_name = '', signature = '', extra_data = null } = req.body || {};
   const t = db.prepare('SELECT * FROM consent_templates WHERE key = ?').get(key);
   if (!t) return res.status(400).json({ error: '找不到此同意書' });
   if (!agreed && !t.allow_decline) return res.status(400).json({ error: '此同意書為必要項目' });
@@ -559,9 +560,17 @@ router.post('/consents', requireClient, (req, res) => {
     return res.status(400).json({ error: '此同意書不適用' });
   }
   const role = t.minor_only ? 'guardian' : 'client';
-  db.prepare(`INSERT INTO consents (client_id, key, title, body, version, agreed, signer_name, signer_role, signature, signed_ip)
-    VALUES (?,?,?,?,?,?,?,?,?,?)`).run(
-    req.client.id, t.key, t.title, t.body, t.version, agreed ? 1 : 0, signer_name, role, signature, clientIp(req));
+  // 範本要填的欄位（國軍的單位、級職那類）個案自己也填得到，只收範本上列出的那幾個
+  const wanted = String(t.extra_fields || '').split(/[,，]/).map(x => x.trim()).filter(Boolean);
+  const extra = {};
+  for (const f of wanted) {
+    const v = extra_data && extra_data[f];
+    if (v !== undefined && v !== null && String(v).trim()) extra[f] = String(v).trim().slice(0, 100);
+  }
+  db.prepare(`INSERT INTO consents (client_id, key, title, body, version, agreed, signer_name, signer_role, signature, signed_ip, extra_data)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(
+    req.client.id, t.key, t.title, t.body, t.version, agreed ? 1 : 0, signer_name, role, signature, clientIp(req),
+    Object.keys(extra).length ? JSON.stringify(extra) : '');
   audit('client', req.client.id, req.client.name, '個案端簽署同意書', `${req.client.code}/${t.key}`);
   res.json({ ok: true });
 });

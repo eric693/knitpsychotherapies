@@ -162,7 +162,7 @@ router.get('/clients/:id', requireStaff('clients'), (req, res) => {
   }
   delete c.password_hash;
   const consents = db.prepare(`SELECT id, key, title, agreed, signer_name, signer_role, version, signed_at,
-      staff_name, staff_signed_at, (IFNULL(staff_signature,'') != '') AS staff_signed
+      staff_name, staff_signed_at, extra_data, (IFNULL(staff_signature,'') != '') AS staff_signed
     FROM consents WHERE client_id = ? ORDER BY signed_at DESC`).all(c.id);
   const templates = db.prepare('SELECT * FROM consent_templates ORDER BY sort, id').all()
     .filter(t => !t.minor_only || c.is_minor);
@@ -557,16 +557,19 @@ router.put('/consent-templates/:id', requireStaff('settings'), (req, res) => {
   if (!t) return res.status(404).json({ error: '找不到此範本' });
   const { title = t.title, body = t.body, required, allow_decline, minor_only,
     sign_block = t.sign_block, copy_labels = t.copy_labels, audience = t.audience,
-    plan_ids = t.plan_ids } = req.body || {};
+    extra_fields = t.extra_fields, plan_ids = t.plan_ids } = req.body || {};
   // 內容有變動即遞增版本，已簽署者需重新簽署新版（簽署欄只影響紙本版面，不動版本）
   const version = body !== t.body ? t.version + 1 : t.version;
   db.prepare(`UPDATE consent_templates SET title = ?, body = ?, version = ?, required = ?, allow_decline = ?,
-      minor_only = ?, sign_block = ?, copy_labels = ?, audience = ?, plan_ids = ? WHERE id = ?`)
+      minor_only = ?, sign_block = ?, copy_labels = ?, audience = ?, extra_fields = ?,
+      plan_ids = ? WHERE id = ?`)
     .run(title, body, version,
       required === undefined ? t.required : (required ? 1 : 0),
       allow_decline === undefined ? t.allow_decline : (allow_decline ? 1 : 0),
       minor_only === undefined ? t.minor_only : (minor_only ? 1 : 0), String(sign_block || ''),
       String(copy_labels || ''), String(audience || ''),
+      // 欄位名稱逐一去頭尾空白，避免「單位, 級職」存成帶空白的名稱，比對時對不上
+      String(extra_fields || '').split(/[,，]/).map(x => x.trim()).filter(Boolean).join(','),
       parsePlanIds(Array.isArray(plan_ids) ? plan_ids.join(',') : plan_ids).join(','), t.id);
   audit('staff', req.user.id, req.user.name, '修改同意書範本', t.key, { version });
   res.json({ ok: true, version });
@@ -696,6 +699,9 @@ function consentDocHtml(opts) {
         <div>簽署人：${esc(signed.signer_name)}（${signed.signer_role === 'guardian' ? '法定代理人' : '本人'}）
           ${signed.agreed ? '' : '　<strong>【不同意】</strong>'}</div>
         <div>簽署時間：${esc(signed.signed_at)}　版本：${signed.version}</div>
+        ${signed.extra_list && signed.extra_list.length
+    ? `<div class="extra">${signed.extra_list.map(([k, v]) =>
+      `<span>${esc(k)}：<strong>${esc(v)}</strong></span>`).join('')}</div>` : ''}
         ${signed.signature ? `<div><img src="${esc(signed.signature)}" alt="簽名" class="sig"></div>` : ''}
         ${signed.staff_name ? `<div style="margin-top:10px">心理師：${esc(signed.staff_name)}
             ${signed.staff_signed_at ? `　簽署時間：${esc(String(signed.staff_signed_at).slice(0, 16))}` : ''}</div>
@@ -734,6 +740,9 @@ function consentDocHtml(opts) {
   .si-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 18px; font-size: 13px; }
   .si-grid .full { grid-column: 1 / -1; }
   .si-grid span { color: #667; margin-right: 6px; }
+  /* 範本自訂欄位（國軍的單位、級職那類）：簽署當下填的，跟著這份文件一起印 */
+  .extra { margin-top: 4px; }
+  .extra span { margin-right: 18px; }
   /* 只設高度時，寬的簽名會撐出方框甚至超出頁緣；限寬並讓高度自適應 */
   .sig { max-height: 90px; max-width: 100%; height: auto; margin-top: 6px; }
   .tag { margin-top: 14px; text-align: right; color: #667; font-size: 12px; }
@@ -747,6 +756,15 @@ ${opts.forWord ? '' : '<script>if (location.hash !== \'#noprint\') setTimeout(()
 }
 
 // 同意書上要印的個案基本資料。空值一律給空字串，版面才不會跑出 undefined。
+// 簽署當下填的自訂欄位，列印時照原本的順序印出來
+function parseExtra(json) {
+  if (!json) return [];
+  try {
+    const o = JSON.parse(json);
+    return Object.entries(o).filter(([, v]) => String(v || '').trim());
+  } catch { return []; }
+}
+
 function subjectInfoOf(c) {
   if (!c) return null;
   return {
@@ -806,7 +824,8 @@ router.get('/consents/:id/print', requireStaff('consents'), (req, res) => {
   audit('staff', req.user.id, req.user.name, forWord ? '匯出已簽同意書（Word）' : '列印已簽同意書',
     `${c.code || ''}/${row.key}`);
   sendDoc(res, consentDocHtml({
-    title: row.title, body: row.body, signed: row, subject: c.name || '', forWord, copies: [],
+    title: row.title, body: row.body, subject: c.name || '', forWord, copies: [],
+    signed: { ...row, extra_list: parseExtra(row.extra_data) },
     subjectInfo: subjectInfoOf(c)
   }), forWord, `consent_${row.key}_${c.code || row.client_id}`);
 });
@@ -824,7 +843,7 @@ router.post('/clients/:id/consents', requireStaff('consents'), (req, res) => {
   const c = db.prepare('SELECT * FROM clients WHERE id = ?').get(req.params.id);
   if (!c) return res.status(404).json({ error: '找不到此個案' });
   const { key, agreed = 1, signer_name = '', signer_role = 'client', signature = '',
-    staff_signature = '' } = req.body || {};
+    staff_signature = '', extra_data = null } = req.body || {};
   const t = db.prepare('SELECT * FROM consent_templates WHERE key = ?').get(key || '');
   if (!t) return res.status(400).json({ error: '找不到此同意書範本' });
   if (!agreed && !t.allow_decline) return res.status(400).json({ error: '此同意書為必要項目，不得選擇不同意' });
@@ -844,11 +863,20 @@ router.post('/clients/:id/consents', requireStaff('consents'), (req, res) => {
   } else if (me.signature_image) {
     staffSign = me.signature_image;
   }
+  // 範本宣告要填的欄位（如國軍的單位、級職）：只收範本上列出的那幾個，
+  // 值跟著這一份簽署紀錄走 —— 當下填的是什麼，日後列印就是什麼。
+  const wanted = String(t.extra_fields || '').split(/[,，]/).map(x => x.trim()).filter(Boolean);
+  const extra = {};
+  for (const f of wanted) {
+    const v = extra_data && extra_data[f];
+    if (v !== undefined && v !== null && String(v).trim()) extra[f] = String(v).trim().slice(0, 100);
+  }
   db.prepare(`INSERT INTO consents (client_id, key, title, body, version, agreed, signer_name, signer_role,
-      signature, signed_ip, staff_id, staff_name, staff_signature, staff_signed_at)
-              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      signature, signed_ip, staff_id, staff_name, staff_signature, staff_signed_at, extra_data)
+              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
     .run(c.id, t.key, t.title, t.body, t.version, agreed ? 1 : 0, signer_name, signer_role, signature, clientIp(req),
-      me.id || null, me.name || '', staffSign, staffSign ? nowStamp() : '');
+      me.id || null, me.name || '', staffSign, staffSign ? nowStamp() : '',
+      Object.keys(extra).length ? JSON.stringify(extra) : '');
   audit('staff', req.user.id, req.user.name, '登錄同意書', `${c.code}/${t.key}`,
     { agreed: !!agreed, staff_signed: !!staffSign });
   res.json({ ok: true, staff_signed: !!staffSign, staff_name: me.name || '' });

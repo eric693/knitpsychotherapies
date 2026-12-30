@@ -500,6 +500,10 @@ function planDialog(clientId, plan, onDone) {
 // ---- 同意書簽署 ----
 async function consentDialog(clientId, key, isMinorDoc, onDone) {
   const { template, signed } = await GET(`/clients/${clientId}/consents/${key}`);
+  // 範本宣告的自訂欄位；重新簽署時帶出上次填的，不用重打
+  const extraFields = String(template.extra_fields || '').split(/[,，]/).map(x => x.trim()).filter(Boolean);
+  let prevExtra = null;
+  if (signed && signed.extra_data) { try { prevExtra = JSON.parse(signed.extra_data); } catch { prevExtra = null; } }
   UI.modal({
     title: template.title,
     wide: true,
@@ -511,6 +515,12 @@ async function consentDialog(clientId, key, isMinorDoc, onDone) {
         ${UI.input('signer_name', '簽署人姓名', { required: true })}
         ${UI.select('signer_role', '簽署身分', App.enumOptions('signer_role'), { value: isMinorDoc ? 'guardian' : 'client' })}
       </div>
+      ${extraFields.length ? `<div class="form-grid" style="margin-top:4px">
+        ${extraFields.map(f => UI.input(`x_${f}`, f, { value: (prevExtra && prevExtra[f]) || '' })).join('')}
+        <div class="form-row full" style="font-size:12.5px;color:var(--muted);margin-top:-4px">
+          這幾欄是這份同意書要填、但系統裡沒有的資料（例如國軍的單位與級職，
+          國軍的註冊系統和這裡是分開的）。填了就會印在同意書上，不必再手寫。</div>
+      </div>` : ''}
       <div class="form-row full" style="margin-top:10px"><label>個案／法定代理人簽名</label>
         <canvas id="sig" style="border:1px dashed var(--border);border-radius:8px;height:150px;background:#fff;touch-action:none"></canvas>
         <button class="btn tiny secondary" id="clr" type="button" style="align-self:flex-start;margin-top:6px">清除簽名</button></div>
@@ -553,10 +563,12 @@ async function consentDialog(clientId, key, isMinorDoc, onDone) {
       const sig = el._pad.dataUrl();
       if (!sig) throw new Error('請完成個案／法定代理人簽名');
       const staffSig = el._spad ? el._spad.dataUrl() : '';
+      const extra = {};
+      for (const f of extraFields) if (d[`x_${f}`]) extra[f] = d[`x_${f}`];
       const r = await POST(`/clients/${clientId}/consents`, {
         key, agreed: d.agreed === undefined ? 1 : Number(d.agreed),
         signer_name: d.signer_name, signer_role: d.signer_role, signature: sig,
-        staff_signature: staffSig
+        staff_signature: staffSig, extra_data: extra
       });
       UI.toast(r.staff_signed ? `已完成簽署（心理師簽名：${r.staff_name}）` : '已完成簽署');
       onDone && onDone();

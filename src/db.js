@@ -259,6 +259,17 @@ ensureColumns('notifications', {
 ensureColumns('users', {
   signature_image: "TEXT NOT NULL DEFAULT ''"
 });
+// 有些方案的同意書要填系統裡沒有的欄位（國軍要「單位」「級職」，而國軍的註冊系統
+// 是分開的，這邊根本抓不到）。原本 sign_block 只是列印用的底線文字，簽署時沒有地方
+// 可以填，於是每份都得印出來手寫。改成範本可以宣告要填哪幾欄，簽署當下輸入、
+// 連同簽名一起存成那份文件的一部分。
+ensureColumns('consent_templates', {
+  extra_fields: "TEXT NOT NULL DEFAULT ''"      // 以逗號分隔的欄位名稱，如「單位,級職」
+});
+ensureColumns('consents', {
+  extra_data: "TEXT NOT NULL DEFAULT ''"        // 簽署當下填的內容（JSON：欄位名稱 → 值）
+});
+
 ensureColumns('consents', {
   staff_id: 'INTEGER REFERENCES users(id)',
   staff_name: "TEXT NOT NULL DEFAULT ''",
@@ -674,6 +685,8 @@ const UI_TEXT_KEYS = Object.keys(UI_TEXT_DEFAULTS);
     },
     {
       key: 'military', audience: 'adult', title: '國軍心理健康照護方案權益須知同意書', sort: 8, required: 0, allow_decline: 0, minor_only: 0,
+      // 國軍的註冊系統與這裡分開，單位與級職抓不到，簽署當下由櫃檯輸入
+      extra_fields: '單位,級職',
       sign_block: `立書同意人：
 　單位：＿＿＿＿＿＿＿＿　級職：＿＿＿＿＿＿＿＿　姓名：＿＿＿＿＿＿＿＿
 　身分證字號：＿＿＿＿＿＿＿＿＿＿＿＿
@@ -702,7 +715,9 @@ const UI_TEXT_KEYS = Object.keys(UI_TEXT_DEFAULTS);
 八、我已認真閱讀、瞭解以上我所應盡的權利，並同意上述內容及機構安排諮商輔導服務。`
     },
     {
-      key: 'youth', audience: 'adult', title: '15-45 歲青壯世代心理健康支持方案同意書', sort: 9, required: 0, allow_decline: 0, minor_only: 0,
+      key: 'youth', audience: 'adult',
+      // 青壯方案的同意書後半要續填這幾項（地址與生日系統有，其餘沒有）
+      extra_fields: '婚姻狀況,教育程度', title: '15-45 歲青壯世代心理健康支持方案同意書', sort: 9, required: 0, allow_decline: 0, minor_only: 0,
       copy_labels: '存根聯,收執聯',
       sign_block: `立　書　人：＿＿＿＿＿＿＿＿＿＿
 立書人地址：＿＿＿＿＿＿＿＿＿＿＿＿＿＿＿＿＿＿＿＿
@@ -827,8 +842,8 @@ const UI_TEXT_KEYS = Object.keys(UI_TEXT_DEFAULTS);
   }
   const hasT = db.prepare('SELECT 1 FROM consent_templates WHERE key = ?');
   const insT = db.prepare(`INSERT INTO consent_templates
-      (key, title, body, version, required, allow_decline, minor_only, sort, sign_block, copy_labels, audience)
-    VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`);
+      (key, title, body, version, required, allow_decline, minor_only, sort, sign_block, copy_labels, audience, extra_fields)
+    VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`);
   // {center} 代入機構名稱，改名時範本不必逐份改寫
   const center = getSetting('center_name', '本所');
   for (const t of CONSENT_DEFAULTS) {
@@ -837,10 +852,20 @@ const UI_TEXT_KEYS = Object.keys(UI_TEXT_DEFAULTS);
         t.body.replace(/\{center\}/g, center).replace(/\{phone\}/g, getSetting('center_phone', '')),
         t.required, t.allow_decline,
         t.minor_only, t.sort, (t.sign_block || '').replace(/\{center\}/g, center),
-        (t.copy_labels || '').replace(/\{center\}/g, center), t.audience || '');
+        (t.copy_labels || '').replace(/\{center\}/g, center), t.audience || '', t.extra_fields || '');
     }
   }
 
+  // 已經存在的範本不會重新寫入，但「要填哪幾欄」是後來才加的，補給還沒設過的那幾份。
+  // 只補空的，所方自己改過就不動。
+  if (getSetting('consent_extra_fields_seeded', '') !== '1') {
+    for (const t of CONSENT_DEFAULTS) {
+      if (!t.extra_fields) continue;
+      db.prepare("UPDATE consent_templates SET extra_fields = ? WHERE key = ? AND extra_fields = ''")
+        .run(t.extra_fields, t.key);
+    }
+    setSetting('consent_extra_fields_seeded', '1');
+  }
 }
 
 // 系統簽章密鑰（首次啟動自動產生）

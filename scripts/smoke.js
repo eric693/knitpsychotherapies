@@ -3830,6 +3830,38 @@ function startServer() {
     equal(miss.fee, plan.fee, '要寫出這一場該收多少');
   });
 
+  await test('同意書可設「簽署時要填的欄位」，填了就印在文件上', async () => {
+    const c = await admin.ok('POST', '/api/clients',
+      { name: '國軍欄位測試', phone: '0955444001', id_no: 'C123456789' });
+    const t = (await admin.ok('GET', '/api/consent-templates')).find(x => x.key === 'military');
+    assert(t, '應有國軍方案的同意書範本');
+    equal(t.extra_fields, '單位,級職', '國軍範本預設就要填單位與級職');
+
+    await admin.ok('POST', `/api/clients/${c.id}/consents`, {
+      key: 'military', signer_name: '國軍欄位測試', signer_role: 'self', agreed: 1,
+      extra_data: { 單位: '陸軍第 X 旅', 級職: '上兵', 不該收的: 'xxx' }
+    });
+    const signed = (await admin.ok('GET', `/api/clients/${c.id}`)).consents
+      .find(x => x.key === 'military');
+    assert(signed, '應留下簽署紀錄');
+    const kept = JSON.parse(signed.extra_data || '{}');
+    equal(kept['單位'], '陸軍第 X 旅', '單位要存起來');
+    equal(kept['級職'], '上兵', '級職要存起來');
+    assert(!('不該收的' in kept), '範本沒列的欄位不應收下來');
+
+    const html = await admin.ok('GET', `/api/consents/${signed.id}/print`);
+    assert(html.includes('陸軍第 X 旅'), '列印要印出單位');
+    assert(html.includes('上兵'), '列印要印出級職');
+    assert(html.includes('C123456789'), '原本就有的身分證字號照樣帶出來');
+  });
+  await test('範本的填寫欄位可自訂，空白逗號不會變成欄位', async () => {
+    const t = (await admin.ok('GET', '/api/consent-templates')).find(x => x.key === 'military');
+    await admin.ok('PUT', `/api/consent-templates/${t.id}`, { extra_fields: ' 單位 , 級職 ,, 服役單位電話 ' });
+    const after = (await admin.ok('GET', '/api/consent-templates')).find(x => x.key === 'military');
+    equal(after.extra_fields, '單位,級職,服役單位電話', '欄位名稱要去掉前後空白、略過空項');
+    await admin.ok('PUT', `/api/consent-templates/${t.id}`, { extra_fields: '單位,級職' });
+  });
+
   section('刪除已通知過的預約要先擋下來');
   await test('改期通知送出後再刪除，會先擋下並說明個案被告知的時間', async () => {
     await admin.ok('PUT', '/api/line/settings',

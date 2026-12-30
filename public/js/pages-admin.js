@@ -1528,6 +1528,12 @@ App.page('settings', {
     { value: t.sign_block || '', rows: 6 })}
           ${UI.input('copy_labels', '聯別名稱（逗號分隔，留空為「個案留存聯、機構留存聯」）',
     { value: t.copy_labels || '', full: true, placeholder: '存根聯,收執聯' })}
+          ${UI.input('extra_fields', '簽署時要填的欄位（逗號分隔）',
+    { value: t.extra_fields || '', full: true, placeholder: '單位,級職' })}
+          <div class="form-row full" style="font-size:12.5px;color:var(--muted);margin-top:-6px">
+            這份同意書要填、但系統裡沒有的資料寫在這裡（例如國軍要「單位,級職」，
+            而國軍的註冊系統與這邊是分開的）。簽署視窗會出現這幾格，填了就印在同意書上。
+            姓名、身分證字號、地址這些系統已經有的不必列，本來就會自動帶出。</div>
           ${UI.select('audience', '適用對象（個案頁預設只列出相符的）',
     [['', '全部個案'], ['child', '兒童（未滿 12 歲）'], ['teen', '青少年（12-17 歲）'],
       ['minor', '未成年（兒童與青少年）'], ['adult', '成人']], { value: t.audience || '' })}
